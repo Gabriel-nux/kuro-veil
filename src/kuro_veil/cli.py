@@ -1,0 +1,407 @@
+from __future__ import annotations
+
+import argparse
+import math
+import os
+import sys
+from collections import Counter
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import NoReturn
+
+from . import __version__, clipboard, io_safety, mascot
+from .config import CONFIG_NAME, MAX_CONFIG_BYTES, Config, parse_config
+from .errors import KuroVeilError
+from .io_safety import BinaryInputError, Document
+from .sanitizer import Sanitizer, dump_mapping, load_mapping, restore
+
+EXIT_OK, EXIT_FOUND, EXIT_ERROR, EXIT_INTERRUPTED = 0, 1, 2, 130
+
+DESCRIPTION = "Mask PII and secrets in text, 100% offline. Reads stdin when no file is given."
+EPILOG = """\
+commands:
+  kuro-veil restore --map FILE [input]   put the original values back
+  kuro-veil mascot                       watch Kuro in the terminal
+
+examples:
+  cat app.log | kuro-veil > clean.log
+  kuro-veil prompt.txt -o clean.txt --map prompt.map.json
+  kuro-veil --check .env config.yaml
+
+exit status: 0 clean or done, 1 sensitive data found by --check, 2 error
+"""
+
+
+def redact(message: object) -> str:
+    """Make text safe for the terminal: no sensitive values and no control characters."""
+    masked, _ = Sanitizer().sanitize(str(message))
+    return "".join(c if c.isprintable() else "?" for c in masked)
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        # argparse repeats the offending argument, which may be pasted sensitive text.
+        raise KuroVeilError(f"{message} (see --help)")
+
+    def print_help(self, file=None) -> None:  # type: ignore[no-untyped-def]
+        _greet()
+        super().print_help(file)
+
+
+class _Version(argparse.Action):
+    def __call__(self, *_: object) -> NoReturn:
+        _greet()
+        print(f"kuro-veil {__version__}")
+        raise SystemExit(EXIT_OK)
+
+
+def _greet() -> None:
+    arguments = sys.argv[1:]
+    if "-q" in arguments or "--quiet" in arguments or not mascot.is_interactive(sys.stderr):
+        return
+    mascot.show(sys.stderr, color=_use_color("--no-color" in arguments))
+
+
+def _use_color(disabled: bool) -> bool:
+    return not disabled and mascot.supports_color(sys.stderr)
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise ValueError
+    return number
+
+
+def _fps(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number) or not 1 <= number <= 60:
+        raise ValueError
+    return number
+
+
+def _common(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("-q", "--quiet", action="store_true", help="no summary, notes, or mascot")
+    parser.add_argument("--no-color", action="store_true", help="same as setting NO_COLOR=1")
+
+
+def _io_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("-o", "--output", type=Path, metavar="FILE", help="write here, not stdout")
+    parser.add_argument("--clip", action="store_true", help="transform the clipboard in place")
+    parser.add_argument(
+        "--max-bytes",
+        type=_positive_int,
+        default=io_safety.DEFAULT_MAX_BYTES,
+        metavar="N",
+        help="refuse more input than this per run (default: %(default)s)",
+    )
+
+
+def _sanitize_parser() -> argparse.ArgumentParser:
+    parser = _Parser(
+        prog="kuro-veil",
+        description=DESCRIPTION,
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument("inputs", nargs="*", type=Path, metavar="input", help="file to sanitize")
+    _io_options(parser)
+    parser.add_argument("--in-dir", type=Path, metavar="DIR", help="sanitize a whole directory")
+    parser.add_argument("--out-dir", type=Path, metavar="DIR", help="where --in-dir results go")
+    parser.add_argument("--map", type=Path, metavar="FILE", help="save originals for restore")
+    parser.add_argument("--force", action="store_true", help="overwrite an existing --map file")
+    parser.add_argument("--check", action="store_true", help="report only; exit 1 on any finding")
+    parser.add_argument("--stats", action="store_true", help="always print the counts on stderr")
+    parser.add_argument("--animate", action="store_true", help="animate the mascot when done")
+    parser.add_argument("--config", type=Path, metavar="FILE", help=f"default: ./{CONFIG_NAME}")
+    parser.add_argument("--no-config", action="store_true", help=f"ignore {CONFIG_NAME}")
+    parser.add_argument("--version", action=_Version, nargs=0, help="show the version and exit")
+    _common(parser)
+    return parser
+
+
+def _restore_parser() -> argparse.ArgumentParser:
+    parser = _Parser(
+        prog="kuro-veil restore",
+        description="Put the original values back, using a map saved by --map.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("input", nargs="?", type=Path, help="sanitized file (default: stdin)")
+    parser.add_argument("--map", type=Path, metavar="FILE", required=True)
+    _io_options(parser)
+    _common(parser)
+    return parser
+
+
+def _mascot_parser() -> argparse.ArgumentParser:
+    parser = _Parser(
+        prog="kuro-veil mascot",
+        description="Animate Kuro on stderr until Ctrl+C.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--fps", type=_fps, default=float(mascot.art.FPS), help="1 to 60")
+    parser.add_argument("--seconds", type=_positive_int, metavar="N", help="stop after N seconds")
+    _common(parser)
+    return parser
+
+
+def _warn(message: object) -> None:
+    print(f"kuro-veil: {redact(message)}", file=sys.stderr)
+
+
+def _name(path: Path) -> str:
+    return redact(path)
+
+
+def _located(path: Path, error: KuroVeilError) -> KuroVeilError:
+    return type(error)(f"{_name(path)}: {error}")
+
+
+def _load(path: Path, limit: int) -> Document:
+    try:
+        return io_safety.decode(io_safety.read_file(path, limit))
+    except KuroVeilError as error:
+        raise _located(path, error) from None
+
+
+def _store(path: Path, data: bytes, private: bool = False) -> None:
+    try:
+        io_safety.write_atomic(path, data, private)
+    except KuroVeilError as error:
+        raise _located(path, error) from None
+
+
+def _read_input(path: Path | None, options: argparse.Namespace) -> Document:
+    if options.clip:
+        try:
+            text = clipboard.read()
+        except OSError:
+            raise KuroVeilError("cannot read the clipboard") from None
+        if len(text) > options.max_bytes:
+            raise KuroVeilError("the clipboard holds more than --max-bytes")
+        return Document(text)
+    if path is not None and str(path) != "-":
+        return _load(path, options.max_bytes)
+    if sys.stdin.isatty() and not options.quiet:
+        _warn("reading from the terminal; finish with Ctrl+D (Ctrl+Z then Enter on Windows)")
+    return io_safety.decode(io_safety.read_limited(sys.stdin.buffer, options.max_bytes))
+
+
+def _write_output(document: Document, text: str, options: argparse.Namespace) -> None:
+    if options.clip:
+        try:
+            clipboard.write(text)
+        except OSError:
+            raise KuroVeilError("cannot write the clipboard") from None
+    elif options.output:
+        _store(options.output, document.encode(text))
+    else:
+        sys.stdout.buffer.write(document.encode(text))
+        sys.stdout.buffer.flush()
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    return os.path.normcase(first.resolve()) == os.path.normcase(second.resolve())
+
+
+def _load_config(options: argparse.Namespace) -> Config:
+    path = options.config or Path(CONFIG_NAME)
+    if options.no_config or (options.config is None and not path.exists()):
+        return Config()
+    config = parse_config(_load(path, MAX_CONFIG_BYTES).text)
+    # A cloned project can bring its own config, so a weaker scan is never silent.
+    if config.disabled:
+        _warn(f"warning: {path.name} disables {', '.join(config.disabled)}")
+    if config.allow:
+        _warn(f"warning: {path.name} lets {len(config.allow)} allowed value(s) through")
+    return config
+
+
+def _validate(options: argparse.Namespace) -> None:
+    if bool(options.in_dir) != bool(options.out_dir) and not (options.check and options.in_dir):
+        raise KuroVeilError("--in-dir and --out-dir go together")
+    if options.in_dir and (options.inputs or options.output or options.clip):
+        raise KuroVeilError("--in-dir cannot be combined with input files, --output, or --clip")
+    if options.clip and (options.inputs or options.output):
+        raise KuroVeilError("--clip cannot be combined with input files or --output")
+    if options.check and (options.output or options.out_dir or options.map):
+        raise KuroVeilError("--check does not write anything; drop --output, --out-dir, and --map")
+    if len(options.inputs) > 1 and not options.check:
+        raise KuroVeilError("pass one input file, or use --in-dir and --out-dir")
+    if options.in_dir and options.out_dir:
+        source, target = options.in_dir.resolve(), options.out_dir.resolve()
+        if source.is_relative_to(target) or target.is_relative_to(source):
+            raise KuroVeilError("--in-dir and --out-dir must not contain each other")
+    if options.map:
+        io_safety.check_path(options.map)
+        others = [*options.inputs, *([options.output] if options.output else [])]
+        if any(_same_file(options.map, other) for other in others):
+            raise KuroVeilError("--map must not point to the input or output file")
+        if options.out_dir and options.map.resolve().is_relative_to(options.out_dir.resolve()):
+            raise KuroVeilError("--map must stay out of --out-dir, which is meant to be shared")
+        if os.path.lexists(options.map) and not options.force:
+            raise KuroVeilError(f"{_name(options.map)} already exists; use --force to replace it")
+    if options.output and options.inputs and _same_file(options.output, options.inputs[0]):
+        raise KuroVeilError("--output must not overwrite the input file")
+
+
+def _load_directory(options: argparse.Namespace) -> list[tuple[Path, Document]]:
+    documents, budget = [], options.max_bytes
+    for relative in io_safety.walk(options.in_dir):
+        path = options.in_dir / relative
+        try:
+            data = io_safety.read_file(path, budget)
+            documents.append((Path(relative), io_safety.decode(data)))
+        except BinaryInputError as error:
+            _warn(f"skipped {_name(path)}: {error}")
+            continue
+        except KuroVeilError as error:
+            raise _located(path, error) from None
+        budget -= len(data)
+    return documents
+
+
+def _save_map(sanitizer: Sanitizer, options: argparse.Namespace) -> None:
+    if not options.map:
+        return
+    _store(options.map, dump_mapping(sanitizer.mapping).encode("ascii"), private=True)
+    if not options.quiet:
+        _warn(f"{_name(options.map)} holds the original values; keep it private")
+
+
+def _summary(verb: str, counts: Counter[str]) -> str:
+    found = [f"{count} {label}" for label, count in counts.most_common()]
+    return " | ".join([f"{verb}: {found[0]}", *found[1:]]) if found else "nothing to mask"
+
+
+def _report(verb: str, counts: Counter[str], options: argparse.Namespace) -> None:
+    interactive = mascot.is_interactive(sys.stderr)
+    if options.quiet or not (interactive or options.stats):
+        return
+    caption = [f"kuro-veil {__version__}", _summary(verb, counts), "100% offline"]
+    if not interactive:
+        print(" | ".join(caption[1:]), file=sys.stderr)
+        return
+    color = _use_color(options.no_color)
+    if options.animate and mascot.supports_escapes(sys.stderr):
+        mascot.play(sys.stderr, caption, color, seconds=3)
+    else:
+        mascot.show(sys.stderr, caption, color)
+
+
+def _check(options: argparse.Namespace, sanitizer: Sanitizer) -> int:
+    documents: Iterable[tuple[Path, Document]]
+    if options.in_dir:
+        documents = ((options.in_dir / p, d) for p, d in _load_directory(options))
+    elif options.inputs:
+        documents = ((path, _read_input(path, options)) for path in options.inputs)
+    else:
+        name = "<clipboard>" if options.clip else "<stdin>"
+        documents = [(Path(name), _read_input(None, options))]
+    counts: Counter[str] = Counter()
+    for path, document in documents:
+        line, position = 1, 0
+        for span in sanitizer.scan(document.text):
+            line += document.text.count("\n", position, span.start)
+            position = span.start
+            counts[span.label] += 1
+            if not options.quiet:
+                print(f"{_name(path)}:{line}: {span.label}", file=sys.stderr)
+    _report("found", counts, options)
+    return EXIT_FOUND if counts else EXIT_OK
+
+
+def _run_sanitize(arguments: Sequence[str]) -> int:
+    options = _sanitize_parser().parse_args(arguments)
+    _validate(options)
+    config = _load_config(options)
+    sanitizer = Sanitizer(config.detectors, config.allow)
+    if options.check:
+        return _check(options, sanitizer)
+
+    # Outputs are written last: a failure anywhere before leaves nothing half sanitized.
+    if options.in_dir:
+        documents = _load_directory(options)
+        for _, document in documents:
+            sanitizer.reserve(document.text)
+        counts: Counter[str] = Counter()
+        results = []
+        for relative, document in documents:
+            text, found = sanitizer.sanitize(document.text)
+            counts += found
+            results.append((relative, document.encode(text)))
+        _save_map(sanitizer, options)
+        for relative, data in results:
+            try:
+                target = io_safety.contained(options.out_dir, relative)
+                target.parent.mkdir(parents=True, exist_ok=True)
+            except (OSError, KuroVeilError):
+                raise KuroVeilError(f"{_name(relative)}: cannot create the output file") from None
+            _store(target, data)
+    else:
+        document = _read_input(options.inputs[0] if options.inputs else None, options)
+        text, counts = sanitizer.sanitize(document.text)
+        _save_map(sanitizer, options)
+        _write_output(document, text, options)
+    _report("masked", counts, options)
+    return EXIT_OK
+
+
+def _run_restore(arguments: Sequence[str]) -> int:
+    options = _restore_parser().parse_args(arguments)
+    if options.clip and (options.input or options.output):
+        raise KuroVeilError("--clip cannot be combined with an input file or --output")
+    if options.output and _same_file(options.output, options.map):
+        raise KuroVeilError("--output must not overwrite the map file")
+    try:
+        mapping = load_mapping(_load(options.map, options.max_bytes).text)
+    except KuroVeilError as error:
+        raise _located(options.map, error) from None
+    document = _read_input(options.input, options)
+    text, replaced = restore(document.text, mapping)
+    _write_output(document, text, options)
+    if mascot.is_interactive(sys.stderr) and not options.quiet:
+        _warn(f"restored {replaced} placeholder(s)")
+    return EXIT_OK
+
+
+def _run_mascot(arguments: Sequence[str]) -> int:
+    options = _mascot_parser().parse_args(arguments)
+    if options.quiet:
+        return EXIT_OK
+    color = _use_color(options.no_color)
+    if mascot.supports_escapes(sys.stderr):
+        try:
+            mascot.play(sys.stderr, color=color, fps=options.fps, seconds=options.seconds)
+        except KeyboardInterrupt:
+            return EXIT_OK
+    else:
+        mascot.show(sys.stderr, color=False)
+    return EXIT_OK
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    commands = {"restore": _run_restore, "mascot": _run_mascot}
+    try:
+        if arguments and arguments[0] in commands:
+            return commands[arguments[0]](arguments[1:])
+        return _run_sanitize(arguments)
+    except KuroVeilError as error:
+        _warn(f"error: {error}")
+        return EXIT_ERROR
+    except KeyboardInterrupt:
+        return EXIT_INTERRUPTED
+    except BrokenPipeError:
+        # Point stdout elsewhere, or the interpreter fails again while flushing at exit.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return EXIT_ERROR
+    except Exception as error:
+        # A traceback could print the text being processed.
+        _warn(f"internal error ({type(error).__name__}); nothing else was written")
+        return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

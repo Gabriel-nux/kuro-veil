@@ -68,7 +68,9 @@ extend-exclude = ["src/kuro_veil/mascot_frames.py"]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101", "S105", "S106", "S603", "S108", "S104", "S311"]
+"src/kuro_veil/clipboard.py" = ["S603"]
+"tests/*" = ["S101", "S105", "S106", "S603", "S108", "S104", "S311", "S607"]
 
 [tool.bandit]
 exclude_dirs = ["tests", ".venv"]
+skips = ["B404", "B603"]

@@ -1,4 +1,5 @@
 import json
+import os
 import time
 
 import pytest
@@ -147,6 +148,7 @@ def test_truncated_private_key_is_still_hidden():
 
 
 SIZE = 50_000
+BUDGET_MS = float(os.environ.get("KURO_VEIL_LATENCY_BUDGET_MS", "50"))
 ADVERSARIAL = {
     "digits": "1" * SIZE,
     "spaced digits": "1 " * (SIZE // 2),
@@ -185,8 +187,8 @@ def test_builtin_patterns_stay_linear(name):
     text = ADVERSARIAL[name]
     assert len(text) >= SIZE * 0.99
     for index, detector in enumerate(BUILTIN):
-        best = min(_elapsed(detector, text) for _ in range(3))
-        assert best < 0.050, f"{detector.label} #{index} took {best * 1000:.1f} ms"
+        best = 1000 * min(_elapsed(detector, text) for _ in range(3))
+        assert best < BUDGET_MS, f"{detector.label} #{index} took {best:.1f} ms"
 
 
 def _elapsed(detector, text):
