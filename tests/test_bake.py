@@ -86,6 +86,12 @@ def test_sprite_sheet_is_split_into_frames(tmp_path):
     assert len(bake.load_frames(tmp_path / "sheet.png")) == 2
 
 
+@pytest.mark.parametrize("option", ["--step", "--fps", "--cols"])
+def test_zero_is_refused(option):
+    with pytest.raises(SystemExit):
+        bake.main(["pet.gif", option, "0"])
+
+
 def test_bad_sources_are_refused(tmp_path):
     Image.new("RGB", (50, 48)).save(tmp_path / "odd.png")
     with pytest.raises(ValueError, match="square"):

@@ -77,7 +77,7 @@ reads it. If the input already contains something like `[EMAIL_1]`, that number 
 | `GITHUB_TOKEN` | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` | Prefix and length |
 | `API_KEY` | `sk-` model provider keys, Stripe, Google, Slack, GitLab, npm, PyPI, SendGrid, Hugging Face | Prefix and length |
 | `JWT` | Signed and unsigned tokens | Header shape |
-| `AUTH_TOKEN` | `Authorization` headers and `Bearer` tokens | Header context |
+| `AUTH_TOKEN` | `Authorization` headers and `Bearer` tokens | Header context; elsewhere, a digit or 20+ characters |
 | `PRIVATE_KEY` | PEM and PGP blocks, including truncated ones | Block markers |
 | `DB_URL` | PostgreSQL, MySQL, MariaDB, MongoDB, Redis, AMQP, SQL Server, ... | Scheme |
 | `URL_CREDENTIAL` | `user:password@host` in any other URL | Structure |
@@ -173,8 +173,10 @@ runtime. Add `--animate` to any command to see him move next to the summary, or 
 
 - Detection is pattern based. Names, street addresses, phone numbers, and secrets with no
   known format and no telling key next to them are **not** found. Add rules, and review the output.
-- CSV and SQL are scanned as text. A password in a bare column, with no key beside it, is missed.
+- CSV and SQL are scanned as text. A password in a bare column, with no key beside it, is
+  missed. So is one glued to a short flag, as in `mysql -psecret`.
 - A random 11-digit number has about a 1% chance of being a valid CPF, and gets masked.
+- E-mail local parts with `/`, `=`, `?`, `&`, `{`, `|`, or `}` are masked only in part.
 - File names are not sanitized. Files are loaded in memory, at roughly 1 MB per second.
 
 ## Learn more

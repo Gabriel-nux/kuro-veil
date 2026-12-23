@@ -50,6 +50,49 @@ def test_bytes_survive_untouched():
     assert run(data=data).stdout == data
 
 
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+def test_byte_order_mark_does_not_hide_the_first_line(encoding):
+    done = run(data="password=first second".encode(encoding))
+    assert done.stdout.decode(encoding) == "password=[SECRET_1]"
+
+
+def test_map_cannot_replace_an_input_document(tmp_path):
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in/a.txt").write_text(TEXT)
+    done = run("--in-dir", "in", "--out-dir", "out", "--map", "in/a.txt", "--force")
+    assert done.returncode == 2
+    assert (tmp_path / "in/a.txt").read_text() == TEXT
+
+
+def test_linked_map_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.Path, "is_symlink", lambda self: self.name == "m.json")
+    monkeypatch.setattr(cli, "_read_input", lambda *_: pytest.fail("ran past validation"))
+    assert cli.main(["--map", "m.json", "--force"]) == 2
+
+
+def test_restored_file_is_private(tmp_path, monkeypatch):
+    stored = []
+    monkeypatch.setattr(cli, "_store", lambda path, data, private: stored.append(private))
+    (tmp_path / "m.json").write_text('{"version": 1, "entries": {}}')
+    (tmp_path / "in.txt").write_text("x")
+    assert cli.main(["restore", "--map", "m.json", "in.txt", "-o", "out.txt"]) == 0
+    assert stored == [True]
+
+
+def test_small_limit_does_not_block_the_map():
+    data = b"a@b.co"
+    masked = run("--max-bytes", "6", "--map", "m.json", data=data).stdout
+    assert run("restore", "--map", "m.json", "--max-bytes", "9", data=masked).stdout == data
+
+
+def test_clipboard_without_text_is_left_alone(monkeypatch):
+    written = []
+    monkeypatch.setattr(clipboard, "read", lambda: "")
+    monkeypatch.setattr(clipboard, "write", written.append)
+    assert cli.main(["--clip"]) == 2
+    assert written == []
+
+
 def test_utf16_input_is_scanned():
     done = run(data=TEXT.encode("utf-16"))
     assert done.stdout.decode("utf-16") == MASKED
@@ -77,14 +120,14 @@ def test_existing_map_is_not_overwritten(tmp_path):
 
 def test_directory_shares_one_map(tmp_path):
     (tmp_path / "in/sub").mkdir(parents=True)
-    (tmp_path / "in/a.txt").write_text(f"{s.EMAIL} [EMAIL_2]")
-    (tmp_path / "in/sub/b.txt").write_text(f"b@example.com {s.EMAIL}")
+    (tmp_path / "in/a.txt").write_text(f"{s.EMAIL} c@example.com")
+    (tmp_path / "in/sub/b.txt").write_text(f"[EMAIL_1] {s.EMAIL}")
     (tmp_path / "in/logo.bin").write_bytes(b"\0\1")
     done = run("--in-dir", "in", "--out-dir", "out", "--map", "m.json")
     assert done.returncode == 0
     assert b"skipped" in done.stderr
-    assert (tmp_path / "out/a.txt").read_text() == "[EMAIL_1] [EMAIL_2]"
-    assert (tmp_path / "out/sub/b.txt").read_text() == "[EMAIL_3] [EMAIL_1]"
+    assert (tmp_path / "out/a.txt").read_text() == "[EMAIL_2] [EMAIL_3]"
+    assert (tmp_path / "out/sub/b.txt").read_text() == "[EMAIL_1] [EMAIL_2]"
     assert not (tmp_path / "out/logo.bin").exists()
 
 
@@ -117,9 +160,13 @@ def test_check_reports_position_without_values(tmp_path):
     [
         ("missing.txt",),
         (f"my cpf is {s.CPF}",),
+        ("password={plain}s3cr3t",),
         ("--bogus", s.EMAIL),
         (f"--{s.EMAIL}",),
         ("--max-bytes", s.EMAIL),
+        ("--max-bytes", "my s3cr3t note"),
+        ("--quiet=s3cr3t",),
+        ("--s3cr3t",),
         ("--max-bytes", "10"),
         ("--map", "nowhere/m.json"),
         ("-o", "nowhere/out.txt"),
@@ -145,16 +192,28 @@ def test_errors_never_leak(tmp_path, args):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_translated_argument_errors_do_not_leak(monkeypatch, capsys):
+    monkeypatch.setattr("argparse._", lambda text: text.replace("invalid", "ungueltig"))
+    assert cli.main(["--max-bytes", "my s3cr3t note"]) == 2
+    assert capsys.readouterr().err == (
+        "kuro-veil: error: invalid or missing arguments near --max-bytes (see --help)\n"
+    )
+
+
 def test_unexpected_failure_hides_the_text(monkeypatch, capsys):
     def explode(self, text):
         raise RuntimeError(text)
 
     monkeypatch.setattr(cli.Sanitizer, "scan", explode)
     monkeypatch.setattr(cli, "_read_input", lambda *_: cli.Document(TEXT))
-    monkeypatch.setattr(cli, "redact", str)
     assert cli.main([]) == 2
     out, err = capsys.readouterr()
     assert out == ""
+    assert err == "kuro-veil: error: details withheld, they could not be redacted\n"
+
+    monkeypatch.setattr(cli, "redact", str)
+    assert cli.main([]) == 2
+    err = capsys.readouterr().err
     assert "internal error (RuntimeError)" in err
     assert not any(value in err for value in RAW_VALUES)
 

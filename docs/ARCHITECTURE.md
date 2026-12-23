@@ -53,7 +53,9 @@ Python's `re` backtracks, so linearity comes from how the patterns are written:
 - Quantifiers never compete for the same characters.
 - Key/value pairs and PEM blocks use a cursor that only moves forward.
 
-Tests run every built-in detector over 29 hostile inputs of 50 KB, with a 50 ms budget each.
+Tests run every built-in detector over dozens of hostile 50 KB inputs with a 50 ms budget.
+Shared CI runners get 250 ms, so a second test compares 50 KB with 200 KB and fails when a
+detector that takes over 10 ms grows faster than its input.
 
 Custom patterns are parsed before they are compiled. The analyzer multiplies backtracking
 paths through the pattern and rejects anything above 2,000 steps per start offset, along with
@@ -72,6 +74,7 @@ therefore proportional to the input size.
 | UTF-16 with a byte order mark | Decoded, scanned, and written back as UTF-16 |
 | `.kuroveil.yaml` present without PyYAML | Refused, instead of scanning without the rules |
 | Truncated private key | Header and remaining body are masked |
+| `restore -o` | The file is created owner-only, since it holds original values again |
 
 ## Files and paths
 
@@ -79,7 +82,8 @@ therefore proportional to the input size.
   and junctions in the input abort the run before anything is written.
 - On Windows, `:` in a file name (NTFS alternate data streams) and device paths are refused.
 - Writes go to a unique temporary file in the target directory, are flushed to disk, and
-  replace the target with `os.replace`. The temporary file is removed in `finally`.
+  replace the target with `os.replace`. The temporary file is removed in `finally`. Without
+  `--force`, a map is published with an operation that fails if the target appeared meanwhile.
 - The map is created with mode `0600`, or on Windows with a protected ACL that has a single
   entry for the current user. Both are set at creation, so there is no window with wider access.
 

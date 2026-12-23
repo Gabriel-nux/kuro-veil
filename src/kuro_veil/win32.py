@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import ctypes
 import os
 import sys
@@ -87,17 +88,13 @@ def _check(result: int | None) -> int:
 def _current_user_sid() -> str:
     token = wintypes.HANDLE()
     _check(
-        _advapi32.OpenProcessToken(
-            _kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)
-        )
+        _advapi32.OpenProcessToken(_kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token))
     )
     try:
         size = wintypes.DWORD()
         _advapi32.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(size))
         buffer = ctypes.create_string_buffer(size.value)
-        _check(
-            _advapi32.GetTokenInformation(token, _TOKEN_USER, buffer, size, ctypes.byref(size))
-        )
+        _check(_advapi32.GetTokenInformation(token, _TOKEN_USER, buffer, size, ctypes.byref(size)))
         text = wintypes.LPVOID()
         sid = ctypes.cast(buffer, _LPVOID_P)[0]
         _check(_advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)))
@@ -130,7 +127,12 @@ def create_private_file(path: str) -> int:
             raise ctypes.WinError(ctypes.get_last_error())
     finally:
         _kernel32.LocalFree(descriptor)
-    return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
+    except OSError:
+        _kernel32.CloseHandle(handle)
+        os.unlink(path)
+        raise
 
 
 def enable_vt(descriptor: int) -> bool:
@@ -141,7 +143,13 @@ def enable_vt(descriptor: int) -> bool:
     mode = wintypes.DWORD()
     if not _kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
         return False
-    return bool(_kernel32.SetConsoleMode(handle, mode.value | _ENABLE_VT))
+    if mode.value & _ENABLE_VT:
+        return True
+    if not _kernel32.SetConsoleMode(handle, mode.value | _ENABLE_VT):
+        return False
+    # The mode belongs to the console and would outlive this process.
+    atexit.register(_kernel32.SetConsoleMode, handle, mode.value)
+    return True
 
 
 @contextmanager

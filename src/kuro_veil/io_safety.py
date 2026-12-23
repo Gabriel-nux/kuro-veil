@@ -3,6 +3,7 @@ from __future__ import annotations
 import codecs
 import contextlib
 import os
+import re
 import secrets
 import stat
 import sys
@@ -15,6 +16,7 @@ from .errors import KuroVeilError
 
 DEFAULT_MAX_BYTES = 64 * 1024 * 1024
 _NAME_SURROGATE = 0x20000000
+_DEVICE = re.compile(r"(?i)(?:con|prn|aux|nul|(?:com|lpt)[0-9\u00b9\u00b2\u00b3])[ .]*(?:\..*)?")
 
 
 class BinaryInputError(KuroVeilError):
@@ -25,10 +27,11 @@ class BinaryInputError(KuroVeilError):
 class Document:
     text: str
     encoding: str = "utf-8"
+    bom: bytes = b""
 
     def encode(self, text: str) -> bytes:
         errors = "surrogateescape" if self.encoding == "utf-8" else "surrogatepass"
-        return text.encode(self.encoding, errors)
+        return self.bom + text.encode(self.encoding, errors)
 
 
 def decode(data: bytes) -> Document:
@@ -39,10 +42,14 @@ def decode(data: bytes) -> Document:
         if data.startswith(bom):
             if len(data) % 2:
                 raise BinaryInputError("the input is truncated UTF-16")
-            return Document(data.decode(encoding, "surrogatepass"), encoding)
+            text = data[2:].decode(encoding, "surrogatepass")
+            if "\0" in text:
+                raise BinaryInputError("the input looks binary")
+            return Document(text, encoding, bom)
     if b"\0" in data:
         raise BinaryInputError("the input looks binary")
-    return Document(data.decode("utf-8", "surrogateescape"))
+    bom = codecs.BOM_UTF8 if data.startswith(codecs.BOM_UTF8) else b""
+    return Document(data[len(bom) :].decode("utf-8", "surrogateescape"), bom=bom)
 
 
 def read_limited(stream: BinaryIO, limit: int) -> bytes:
@@ -58,6 +65,8 @@ def check_path(path: Path, windows: bool = os.name == "nt") -> Path:
         text = str(path).replace("/", "\\")
         if text.startswith(("\\\\.\\", "\\\\?\\")):
             raise KuroVeilError("device paths are not allowed")
+        if any(_DEVICE.fullmatch(part) for part in text.split("\\")):
+            raise KuroVeilError("reserved device names are not allowed")
         if ":" in (text[2:] if text[1:2] == ":" else text):
             raise KuroVeilError("':' is not allowed in a file name (alternate data stream)")
     return path
@@ -80,12 +89,14 @@ def _reason(error: OSError) -> str:
 def contained(base: Path, relative: PurePath) -> Path:
     """Join a relative path to base, refusing anything that resolves outside of it."""
     check_path(base)
+    check_path(Path(relative))
     if relative.is_absolute() or relative.drive or ".." in relative.parts:
         raise KuroVeilError("the path escapes its base directory")
     if os.name == "nt" and any(":" in part for part in relative.parts):
         raise KuroVeilError("':' is not allowed in a file name (alternate data stream)")
-    target = base / relative
-    if not target.resolve().is_relative_to(base.resolve()):
+    target, root = base / relative, base.resolve()
+    # The parent counts on its own: a final link can point back inside from an outside directory.
+    if not all(p.resolve().is_relative_to(root) for p in (target, target.parent)):
         raise KuroVeilError("the path escapes its base directory")
     return target
 
@@ -129,17 +140,26 @@ def _create(path: Path, private: bool) -> int:
     return os.open(path, flags, 0o600 if private else 0o666)
 
 
-def write_atomic(path: Path, data: bytes, private: bool = False) -> None:
+def write_atomic(path: Path, data: bytes, private: bool = False, overwrite: bool = True) -> None:
     check_path(path)
     temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    created = False
     try:
-        with os.fdopen(_create(temporary, private), "wb") as stream:
+        descriptor = _create(temporary, private)
+        created = True
+        with os.fdopen(descriptor, "wb") as stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        if overwrite:
+            os.replace(temporary, path)
+        elif os.name == "nt":
+            os.rename(temporary, path)
+        else:
+            os.link(temporary, path)  # unlike rename on POSIX, fails if the target exists
     except OSError as error:
         raise KuroVeilError(f"cannot write the file: {_reason(error)}") from None
     finally:
-        with contextlib.suppress(OSError):
-            temporary.unlink(missing_ok=True)
+        if created:
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)

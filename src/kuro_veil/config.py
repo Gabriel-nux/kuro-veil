@@ -45,7 +45,7 @@ def _cost(items: Any) -> tuple[int, int]:
             paths = 1
             for count in range(min(high, MAX_STEPS) + 1):
                 item_ways += paths if count >= low else 0
-                item_steps += paths * body_steps
+                item_steps += paths * max(1, body_steps)
                 paths = min(paths * body_ways, MAX_STEPS + 1)
         elif op is sre.SUBPATTERN:
             item_steps, item_ways = _cost(arg[3])

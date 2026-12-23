@@ -40,18 +40,17 @@ def merge_spans(spans: Iterable[Span]) -> list[Span]:
 
 
 class Sanitizer:
-    def __init__(
-        self, detectors: Iterable[Detector] = BUILTIN, allow: Iterable[str] = ()
-    ) -> None:
+    def __init__(self, detectors: Iterable[Detector] = BUILTIN, allow: Iterable[str] = ()) -> None:
         self._detectors = tuple(detectors)
         self._allow = frozenset(allow)
         self._placeholders: dict[str, str] = {}
+        self._originals: dict[str, str] = {}
         self._counters: Counter[str] = Counter()
         self._reserved: set[str] = set()
 
     @property
     def mapping(self) -> dict[str, str]:
-        return {placeholder: raw for raw, placeholder in self._placeholders.items()}
+        return dict(self._originals)
 
     def scan(self, text: str) -> list[Span]:
         spans = [
@@ -64,7 +63,10 @@ class Sanitizer:
 
     def reserve(self, text: str) -> None:
         """Keep placeholders already present in the input from being issued again."""
-        self._reserved.update(_TOKEN.findall(text))
+        found = set(_TOKEN.findall(text))
+        if any(token in self._originals for token in found):
+            raise KuroVeilError("a placeholder in the input was already issued; reserve it first")
+        self._reserved |= found
 
     def sanitize(self, text: str) -> tuple[str, Counter[str]]:
         self.reserve(text)
@@ -88,6 +90,7 @@ class Sanitizer:
             candidate = f"[{label}_{self._counters[label]}]"
             if candidate not in self._reserved:
                 self._placeholders[raw] = candidate
+                self._originals[candidate] = raw
                 return candidate
 
 

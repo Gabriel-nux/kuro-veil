@@ -99,6 +99,17 @@ def test_termination_signal_restores_the_terminal():
     assert signal.getsignal(signal.SIGTERM) == before
 
 
+def test_signal_handler_is_restored_when_the_stream_breaks():
+    class Broken(Terminal):
+        def flush(self):
+            raise OSError
+
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(OSError):
+        mascot.play(Broken())
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
 def test_small_terminal_gets_the_caption_only(monkeypatch):
     monkeypatch.setenv("COLUMNS", "30")
     out = Terminal()

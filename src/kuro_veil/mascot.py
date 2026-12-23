@@ -6,7 +6,7 @@ import signal
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any, TextIO
 
 from . import mascot_frames as art
@@ -77,17 +77,19 @@ def _terminal(stream: TextIO) -> Iterator[None]:
     try:
         for name in names:
             number = getattr(signal, name)
-            previous[number] = signal.signal(number, _interrupt)
-    except ValueError:  # not in the main thread
-        pass
-    try:
+            previous[number] = signal.getsignal(number)
+            with suppress(ValueError):  # only the main thread may set handlers
+                signal.signal(number, _interrupt)
         stream.write(HIDE_CURSOR)
         yield
     finally:
-        stream.write(RESET + SHOW_CURSOR)
-        stream.flush()
-        for number, handler in previous.items():
-            signal.signal(number, handler)
+        try:
+            stream.write(RESET + SHOW_CURSOR)
+            stream.flush()
+        finally:
+            for number, handler in previous.items():
+                with suppress(ValueError):
+                    signal.signal(number, handler)
 
 
 def play(

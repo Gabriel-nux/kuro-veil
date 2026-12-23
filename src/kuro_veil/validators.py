@@ -70,12 +70,8 @@ def is_cnpj(raw: str) -> bool:
 
 
 def is_bare_cnpj(raw: str) -> bool:
-    if not is_cnpj(raw):
-        return False
-    # 0001 is the head office. Without it, 14 bare characters may be a timestamp or an opaque ID.
-    if raw[8:12] == "0001":
-        return True
-    return raw.isdigit() and not _is_compact_timestamp(raw)
+    # 0001 is the head office. Any other 14 digits may be a timestamp that happens to validate.
+    return is_cnpj(raw) and (raw[8:12] == "0001" or not _is_compact_timestamp(raw))
 
 
 def _is_compact_timestamp(digits: str) -> bool:

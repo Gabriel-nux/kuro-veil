@@ -10,8 +10,10 @@ if (-not (Test-Path $python)) { $python = 'python' }
 $accepted = 'CVE-2026-137940'
 
 $checks = [ordered]@{
+    'pytest (50ms)' = @($python, '-m', 'pytest', '-ra', 'tests/test_linearity.py::test_builtin_patterns_stay_linear')
     'pytest (cli)'  = @($python, '-m', 'pytest', '-ra', 'tests/test_cli.py', 'tests/test_offline.py', 'tests/test_clipboard.py')
-    'pytest (core)' = @($python, '-m', 'pytest', '-ra', 'tests', '--ignore=tests/test_cli.py', '--ignore=tests/test_offline.py', '--ignore=tests/test_clipboard.py')
+    'pytest (O(n))' = @($python, '-m', 'pytest', '-ra', 'tests/test_linearity.py::test_time_grows_with_size_not_its_square')
+    'pytest (core)' = @($python, '-m', 'pytest', '-ra', 'tests', '--ignore=tests/test_cli.py', '--ignore=tests/test_offline.py', '--ignore=tests/test_clipboard.py', '--ignore=tests/test_linearity.py')
     'ruff'          = @($python, '-m', 'ruff', 'check', '.')
     'ruff security' = @($python, '-m', 'ruff', 'check', '--select', 'S', 'src', 'tools')
     'bandit'        = @($python, '-m', 'bandit', '-q', '-c', 'pyproject.toml', '-r', 'src', 'tools')
@@ -47,6 +49,8 @@ try {
         if ($command.Count -gt 1) { $start.ArgumentList = $command[1..($command.Count - 1)] }
         $process = Start-Process @start
         $null = $process.Handle  # keeps ExitCode readable after the process ends
+        # Latency is only meaningful without the other suites competing for the CPU.
+        if ($name -eq 'pytest (50ms)') { $process.WaitForExit() }
         [pscustomobject]@{ Name = $name; Process = $process; Log = $log }
     }
     foreach ($item in $running) {

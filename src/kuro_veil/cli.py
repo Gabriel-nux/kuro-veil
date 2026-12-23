@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import re
 import sys
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -40,8 +41,11 @@ def redact(message: object) -> str:
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
-        # argparse repeats the offending argument, which may be pasted sensitive text.
-        raise KuroVeilError(f"{message} (see --help)")
+        # argparse repeats the offending argument, which may be pasted sensitive text, and its
+        # wording can be translated. Only option names this parser knows are safe to show.
+        known = [o for o in re.findall(r"--?[a-z-]+", message) if o in self._option_string_actions]
+        about = f" near {', '.join(dict.fromkeys(known))}" if known else ""
+        raise KuroVeilError(f"invalid or missing arguments{about} (see --help)")
 
     def print_help(self, file=None) -> None:  # type: ignore[no-untyped-def]
         _greet()
@@ -147,7 +151,11 @@ def _mascot_parser() -> argparse.ArgumentParser:
 
 
 def _warn(message: object) -> None:
-    print(f"kuro-veil: {redact(message)}", file=sys.stderr)
+    try:
+        safe = redact(message)
+    except Exception:
+        safe = "error: details withheld, they could not be redacted"
+    print(f"kuro-veil: {safe}", file=sys.stderr)
 
 
 def _name(path: Path) -> str:
@@ -155,7 +163,9 @@ def _name(path: Path) -> str:
 
 
 def _located(path: Path, error: KuroVeilError) -> KuroVeilError:
-    return type(error)(f"{_name(path)}: {error}")
+    # A path that does not exist may be text pasted by mistake, so it is not repeated.
+    where = _name(path) if os.path.lexists(path) else "the given path"
+    return type(error)(f"{where}: {error}")
 
 
 def _load(path: Path, limit: int) -> Document:
@@ -165,9 +175,9 @@ def _load(path: Path, limit: int) -> Document:
         raise _located(path, error) from None
 
 
-def _store(path: Path, data: bytes, private: bool = False) -> None:
+def _store(path: Path, data: bytes, private: bool = False, overwrite: bool = True) -> None:
     try:
-        io_safety.write_atomic(path, data, private)
+        io_safety.write_atomic(path, data, private, overwrite)
     except KuroVeilError as error:
         raise _located(path, error) from None
 
@@ -178,7 +188,9 @@ def _read_input(path: Path | None, options: argparse.Namespace) -> Document:
             text = clipboard.read()
         except OSError:
             raise KuroVeilError("cannot read the clipboard") from None
-        if len(text) > options.max_bytes:
+        if not text:
+            raise KuroVeilError("the clipboard holds no text")
+        if len(text.encode("utf-8", "surrogatepass")) > options.max_bytes:
             raise KuroVeilError("the clipboard holds more than --max-bytes")
         return Document(text)
     if path is not None and str(path) != "-":
@@ -188,14 +200,16 @@ def _read_input(path: Path | None, options: argparse.Namespace) -> Document:
     return io_safety.decode(io_safety.read_limited(sys.stdin.buffer, options.max_bytes))
 
 
-def _write_output(document: Document, text: str, options: argparse.Namespace) -> None:
+def _write_output(
+    document: Document, text: str, options: argparse.Namespace, private: bool = False
+) -> None:
     if options.clip:
         try:
             clipboard.write(text)
         except OSError:
             raise KuroVeilError("cannot write the clipboard") from None
     elif options.output:
-        _store(options.output, document.encode(text))
+        _store(options.output, document.encode(text), private)
     else:
         sys.stdout.buffer.write(document.encode(text))
         sys.stdout.buffer.flush()
@@ -235,11 +249,14 @@ def _validate(options: argparse.Namespace) -> None:
             raise KuroVeilError("--in-dir and --out-dir must not contain each other")
     if options.map:
         io_safety.check_path(options.map)
+        if options.map.is_symlink():
+            raise KuroVeilError("--map must not be a link")
         others = [*options.inputs, *([options.output] if options.output else [])]
         if any(_same_file(options.map, other) for other in others):
             raise KuroVeilError("--map must not point to the input or output file")
-        if options.out_dir and options.map.resolve().is_relative_to(options.out_dir.resolve()):
-            raise KuroVeilError("--map must stay out of --out-dir, which is meant to be shared")
+        for directory in filter(None, (options.in_dir, options.out_dir)):
+            if options.map.resolve().is_relative_to(directory.resolve()):
+                raise KuroVeilError("--map must stay out of --in-dir and --out-dir")
         if os.path.lexists(options.map) and not options.force:
             raise KuroVeilError(f"{_name(options.map)} already exists; use --force to replace it")
     if options.output and options.inputs and _same_file(options.output, options.inputs[0]):
@@ -265,7 +282,8 @@ def _load_directory(options: argparse.Namespace) -> list[tuple[Path, Document]]:
 def _save_map(sanitizer: Sanitizer, options: argparse.Namespace) -> None:
     if not options.map:
         return
-    _store(options.map, dump_mapping(sanitizer.mapping).encode("ascii"), private=True)
+    data = dump_mapping(sanitizer.mapping).encode("ascii")
+    _store(options.map, data, private=True, overwrite=options.force)
     if not options.quiet:
         _warn(f"{_name(options.map)} holds the original values; keep it private")
 
@@ -355,12 +373,14 @@ def _run_restore(arguments: Sequence[str]) -> int:
     if options.output and _same_file(options.output, options.map):
         raise KuroVeilError("--output must not overwrite the map file")
     try:
-        mapping = load_mapping(_load(options.map, options.max_bytes).text)
+        # JSON can take six bytes for one, so the map gets more room than the text.
+        limit = 8 * max(options.max_bytes, io_safety.DEFAULT_MAX_BYTES)
+        mapping = load_mapping(_load(options.map, limit).text)
     except KuroVeilError as error:
         raise _located(options.map, error) from None
     document = _read_input(options.input, options)
     text, replaced = restore(document.text, mapping)
-    _write_output(document, text, options)
+    _write_output(document, text, options, private=True)
     if mascot.is_interactive(sys.stderr) and not options.quiet:
         _warn(f"restored {replaced} placeholder(s)")
     return EXIT_OK
@@ -399,7 +419,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_ERROR
     except Exception as error:
         # A traceback could print the text being processed.
-        _warn(f"internal error ({type(error).__name__}); nothing else was written")
+        _warn(f"internal error ({type(error).__name__})")
         return EXIT_ERROR
 
 

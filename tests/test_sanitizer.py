@@ -71,18 +71,30 @@ def test_unknown_placeholders_are_kept():
 
 
 def test_random_documents_round_trip():
-    rng = random.Random(20261223)
+    rng, masks = random.Random(20261223), 0
     for _ in range(1500):
         original = "".join(rng.choice(VALUES) for _ in range(rng.randint(1, 14)))
         sanitizer = Sanitizer()
         masked, _ = sanitizer.sanitize(original)
         mapping = load_mapping(dump_mapping(sanitizer.mapping))
         assert restore(masked, mapping)[0] == original
+        masks += len(mapping)
+    assert masks > 1500
 
 
 def test_output_has_nothing_left_to_mask():
-    masked, _ = Sanitizer().sanitize("\n".join(v for v in VALUES if not v.startswith("[")))
+    sensitive = VALUES[:15]
+    masked, counts = Sanitizer().sanitize("\n".join(sensitive))
+    assert counts.total() == len(sensitive)
+    assert not any(value in masked for value in sensitive)
     assert Sanitizer().sanitize(masked)[1] == {}
+
+
+def test_late_literal_placeholder_is_refused():
+    sanitizer = Sanitizer()
+    sanitizer.sanitize(s.EMAIL)
+    with pytest.raises(KuroVeilError, match="already issued"):
+        sanitizer.sanitize("[EMAIL_1]")
 
 
 def test_allowed_values_pass_through():

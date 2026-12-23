@@ -20,11 +20,18 @@ def link_directory(link: Path, target: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["file.txt:hidden.exe", "C:\\logs\\a.txt:x", "\\\\.\\C:", "\\\\?\\C:\\a"]
+    "name", ["file.txt:hidden.exe", "C:\\logs\\a.txt:x", "\\\\.\\PhysicalDrive0", "\\\\?\\C:\\a"]
 )
 def test_streams_and_device_paths_are_refused(name):
     with pytest.raises(KuroVeilError):
         io_safety.check_path(Path(name), windows=True)
+
+
+@pytest.mark.parametrize("name", ["NUL", "logs\\con.txt", "C:\\x\\Lpt1 ", "COM1.a.b"])
+def test_reserved_device_names_are_refused(name):
+    with pytest.raises(KuroVeilError, match="reserved"):
+        io_safety.check_path(Path(name), windows=True)
+    assert io_safety.check_path(Path(name), windows=False)
 
 
 def test_ordinary_windows_paths_are_accepted():
@@ -47,6 +54,14 @@ def test_linked_output_directory_is_refused(tmp_path):
     outside.mkdir()
     base.mkdir()
     link_directory(base / "sub", outside)
+    with pytest.raises(KuroVeilError, match="escapes"):
+        io_safety.contained(base, PurePath("sub/x.txt"))
+
+
+def test_link_back_inside_from_an_outside_directory_is_refused(tmp_path, monkeypatch):
+    base, outside = tmp_path / "base", tmp_path / "outside"
+    resolved = {base / "sub/x.txt": base / "real.txt", base / "sub": outside}
+    monkeypatch.setattr(Path, "resolve", lambda self: resolved.get(self, self))
     with pytest.raises(KuroVeilError, match="escapes"):
         io_safety.contained(base, PurePath("sub/x.txt"))
 
@@ -77,7 +92,9 @@ def test_oversized_input_is_refused(tmp_path):
         io_safety.read_file(path, 100)
 
 
-@pytest.mark.parametrize("data", [b"a\0b", b"\xff\xfe\0\0a\0\0\0", b"\xff\xfea"])
+@pytest.mark.parametrize(
+    "data", [b"a\0b", "ok\0end".encode("utf-16"), b"\xff\xfe\0\0a\0\0\0", b"\xff\xfea"]
+)
 def test_undecodable_input_is_refused(data):
     with pytest.raises(BinaryInputError):
         io_safety.decode(data)
@@ -121,6 +138,23 @@ def test_failed_replace_keeps_the_target_and_cleans_up(tmp_path, monkeypatch, pr
         io_safety.write_atomic(path, b"after", private)
     assert path.read_bytes() == b"before"
     assert [p.name for p in tmp_path.iterdir()] == ["out.txt"]
+
+
+def test_existing_target_survives_without_overwrite(tmp_path):
+    path = tmp_path / "map.json"
+    io_safety.write_atomic(path, b"first", private=True, overwrite=False)
+    with pytest.raises(KuroVeilError):
+        io_safety.write_atomic(path, b"second", private=True, overwrite=False)
+    assert path.read_bytes() == b"first"
+    assert [p.name for p in tmp_path.iterdir()] == ["map.json"]
+
+
+def test_foreign_temporary_file_is_not_removed(tmp_path, monkeypatch):
+    monkeypatch.setattr(io_safety.secrets, "token_hex", lambda _: "taken")
+    (tmp_path / ".out.txt.taken.tmp").write_bytes(b"theirs")
+    with pytest.raises(KuroVeilError):
+        io_safety.write_atomic(tmp_path / "out.txt", b"x")
+    assert (tmp_path / ".out.txt.taken.tmp").read_bytes() == b"theirs"
 
 
 def test_interrupted_write_cleans_up(tmp_path, monkeypatch):

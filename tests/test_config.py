@@ -70,6 +70,7 @@ def test_hostile_or_invalid_config_is_rejected(document, capsys):
         "(a|a){1,40}b",
         r"(a)\1",
         "a{0,3}",
+        "(?:){30000}a",
         "",
         "x" * 501,
     ],

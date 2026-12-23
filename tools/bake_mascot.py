@@ -210,13 +210,20 @@ def _literal(line: str) -> str:
     return f'"{escaped}"'
 
 
+def _positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise ValueError
+    return number
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Bake a GIF or PNG sprite sheet for the terminal.")
     parser.add_argument("source", type=Path)
     parser.add_argument("-o", "--output", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--cols", type=int, default=24)
-    parser.add_argument("--step", type=int, default=2, help="keep one of every STEP frames")
-    parser.add_argument("--fps", type=int, default=8)
+    parser.add_argument("--cols", type=_positive, default=24)
+    parser.add_argument("--step", type=_positive, default=2, help="keep one of every STEP frames")
+    parser.add_argument("--fps", type=_positive, default=8)
     parser.add_argument("--preview", action="store_true", help="print the first frame and exit")
     args = parser.parse_args(argv)
 
