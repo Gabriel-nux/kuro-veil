@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+
+from .detectors import BUILTIN, Detector
+from .errors import KuroVeilError
+
+MAP_VERSION = 1
+_TOKEN = re.compile(r"\[[A-Z][A-Z0-9_]{0,48}\]")
+_PLACEHOLDER = re.compile(r"\[[A-Z][A-Z0-9_]{0,31}_[0-9]{1,12}\]")
+
+
+@dataclass(frozen=True)
+class Span:
+    start: int
+    end: int
+    label: str
+    rank: int
+
+
+def merge_spans(spans: Iterable[Span]) -> list[Span]:
+    """Collapse overlapping spans into their union, labelled after the longest one."""
+    merged: list[Span] = []
+    leader: Span | None = None
+    for span in sorted(spans, key=lambda s: (s.start, -s.end, s.rank)):
+        # Keeping only a winner would leave the loser's tail in clear text.
+        if merged and leader and span.start < merged[-1].end:
+            if (span.start - span.end, span.rank) < (leader.start - leader.end, leader.rank):
+                leader = span
+            last = merged[-1]
+            merged[-1] = Span(last.start, max(last.end, span.end), leader.label, leader.rank)
+        else:
+            merged.append(span)
+            leader = span
+    return merged
+
+
+class Sanitizer:
+    def __init__(
+        self, detectors: Iterable[Detector] = BUILTIN, allow: Iterable[str] = ()
+    ) -> None:
+        self._detectors = tuple(detectors)
+        self._allow = frozenset(allow)
+        self._placeholders: dict[str, str] = {}
+        self._counters: Counter[str] = Counter()
+        self._reserved: set[str] = set()
+
+    @property
+    def mapping(self) -> dict[str, str]:
+        return {placeholder: raw for raw, placeholder in self._placeholders.items()}
+
+    def scan(self, text: str) -> list[Span]:
+        spans = [
+            Span(start, end, detector.label, rank)
+            for rank, detector in enumerate(self._detectors)
+            for start, end in detector.find(text)
+            if end > start and text[start:end] not in self._allow
+        ]
+        return merge_spans(spans)
+
+    def reserve(self, text: str) -> None:
+        """Keep placeholders already present in the input from being issued again."""
+        self._reserved.update(_TOKEN.findall(text))
+
+    def sanitize(self, text: str) -> tuple[str, Counter[str]]:
+        self.reserve(text)
+        counts: Counter[str] = Counter()
+        pieces: list[str] = []
+        position = 0
+        for span in self.scan(text):
+            pieces.append(text[position : span.start])
+            pieces.append(self._placeholder(text[span.start : span.end], span.label))
+            counts[span.label] += 1
+            position = span.end
+        pieces.append(text[position:])
+        return "".join(pieces), counts
+
+    def _placeholder(self, raw: str, label: str) -> str:
+        known = self._placeholders.get(raw)
+        if known:
+            return known
+        while True:
+            self._counters[label] += 1
+            candidate = f"[{label}_{self._counters[label]}]"
+            if candidate not in self._reserved:
+                self._placeholders[raw] = candidate
+                return candidate
+
+
+def restore(text: str, mapping: Mapping[str, str]) -> tuple[str, int]:
+    """Undo placeholders in one pass; a restored value is never scanned again."""
+    replaced = 0
+
+    def substitute(match: re.Match[str]) -> str:
+        nonlocal replaced
+        raw = mapping.get(match[0])
+        if raw is None:
+            return match[0]
+        replaced += 1
+        return raw
+
+    return _TOKEN.sub(substitute, text), replaced
+
+
+def dump_mapping(mapping: Mapping[str, str]) -> str:
+    return json.dumps({"version": MAP_VERSION, "entries": dict(mapping)}, indent=2) + "\n"
+
+
+def load_mapping(document: str) -> dict[str, str]:
+    try:
+        data = json.loads(document)
+    except (ValueError, RecursionError):
+        raise KuroVeilError("the map file is not valid JSON") from None
+    if not isinstance(data, dict) or data.get("version") != MAP_VERSION:
+        raise KuroVeilError("the map file has an unsupported format")
+    entries = data.get("entries")
+    if not isinstance(entries, dict) or not all(
+        _PLACEHOLDER.fullmatch(key) and isinstance(value, str) for key, value in entries.items()
+    ):
+        raise KuroVeilError("the map file has invalid entries")
+    return entries
