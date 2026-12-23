@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Only the published documents belong at the root; private notes stay local.
+/*.md
+!/README.md
+!/SECURITY.md
+!/CONTRIBUTING.md
+!/CHANGELOG.md
+*.local.md
+*.local.txt
+
+# Maps hold the original values.
+*.map.json
+map.json
