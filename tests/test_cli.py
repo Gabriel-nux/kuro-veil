@@ -307,17 +307,28 @@ if os.name == "posix":
 
     def test_mascot_on_a_real_terminal():
         import pty
+        import select
 
         leader, follower = pty.openpty()
-        done = subprocess.run(
+        process = subprocess.Popen(
             [sys.executable, "-m", "kuro_veil", "mascot", "--seconds", "1"],
             stdout=subprocess.PIPE,
             stderr=follower,
             env={**os.environ, "TERM": "xterm-256color", "COLUMNS": "100", "LINES": "40"},
-            timeout=30,
         )
         os.close(follower)
-        shown = os.read(leader, 65536).decode()
+        shown = b""
+        # The terminal buffer is a few KB: unless something reads it, the process blocks.
+        while select.select([leader], [], [], 30)[0]:
+            try:
+                chunk = os.read(leader, 65536)
+            except OSError:  # how Linux reports that the other end closed
+                break
+            if not chunk:
+                break
+            shown += chunk
         os.close(leader)
-        assert (done.returncode, done.stdout) == (0, b"")
-        assert shown.startswith(mascot.HIDE_CURSOR)
+        stdout, _ = process.communicate(timeout=30)
+        assert (process.returncode, stdout) == (0, b"")
+        assert shown.startswith(mascot.HIDE_CURSOR.encode())
+        assert shown.endswith(mascot.SHOW_CURSOR.encode())
