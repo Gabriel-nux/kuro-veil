@@ -11,7 +11,7 @@ from .errors import KuroVeilError
 
 MAP_VERSION = 1
 _TOKEN = re.compile(r"\[[A-Z][A-Z0-9_]{0,48}\]")
-_PLACEHOLDER = re.compile(r"\[[A-Z][A-Z0-9_]{0,31}_[0-9]{1,12}\]")
+PLACEHOLDER = re.compile(r"\[[A-Z][A-Z0-9_]{0,31}_[0-9]{1,12}\]")
 
 
 class Span(NamedTuple):
@@ -55,10 +55,20 @@ class Sanitizer:
         self._originals: dict[str, str] = {}
         self._counters: Counter[str] = Counter()
         self._reserved: set[str] = set()
+        self._resumed: set[str] = set()
 
     @property
     def mapping(self) -> dict[str, str]:
         return dict(self._originals)
+
+    def resume(self, mapping: Mapping[str, str]) -> None:
+        """Go on from a saved mapping: a known value keeps its placeholder, in any later text."""
+        for tag, raw in mapping.items():
+            label, _, number = tag[1:-1].rpartition("_")
+            self._originals[tag] = raw
+            self._placeholders.setdefault(raw, tag)
+            self._counters[label] = max(self._counters[label], int(number))
+            self._resumed.add(tag)
 
     def scan(self, text: str) -> list[Span]:
         text, allow = Text(text), self._allow
@@ -74,7 +84,7 @@ class Sanitizer:
     def reserve(self, text: str) -> None:
         """Keep placeholders already present in the input from being issued again."""
         found = set(_TOKEN.findall(text))
-        if any(token in self._originals for token in found):
+        if any(token in self._originals for token in found - self._resumed):
             raise KuroVeilError("a placeholder in the input was already issued; reserve it first")
         self._reserved |= found
 
@@ -132,7 +142,7 @@ def load_mapping(document: str) -> dict[str, str]:
         raise KuroVeilError("the map file has an unsupported format")
     entries = data.get("entries")
     if not isinstance(entries, dict) or not all(
-        _PLACEHOLDER.fullmatch(key) and isinstance(value, str) for key, value in entries.items()
+        PLACEHOLDER.fullmatch(key) and isinstance(value, str) for key, value in entries.items()
     ):
         raise KuroVeilError("the map file has invalid entries")
     return entries

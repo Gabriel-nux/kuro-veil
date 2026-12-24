@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
-from . import __version__, clipboard, io_safety, keyboard, mascot
+from . import __version__, clipboard, guard_setup, io_safety, keyboard, mascot, private_state
 from .config import CONFIG_NAME, MAX_CONFIG_BYTES, Config, parse_config
 from .errors import KuroVeilError
 from .io_safety import BinaryInputError, Document
@@ -29,6 +29,8 @@ EPILOG = """\
 commands:
   kuro-veil menu [--no-anim]             open the interactive console
   kuro-veil restore --map FILE [input]   put the original values back
+  kuro-veil guard [on|off|status]        block sensitive data before a session sends it
+  kuro-veil vault [--delete NAME]        list or delete the private maps of --vault
   kuro-veil mascot                       watch Kuro in the terminal
 
 examples:
@@ -131,6 +133,11 @@ def _sanitize_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out-dir", type=Path, metavar="DIR", help="where --in-dir results go")
     parser.add_argument("--map", type=Path, metavar="FILE", help="save originals for restore")
     parser.add_argument("--force", action="store_true", help="overwrite an existing --map file")
+    parser.add_argument(
+        "--vault",
+        metavar="NAME",
+        help="keep the originals in a private map of this user, shared by every text of a task",
+    )
     parser.add_argument("--check", action="store_true", help="report only; exit 1 on any finding")
     parser.add_argument(
         "--strict-pii",
@@ -153,7 +160,9 @@ def _restore_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     parser.add_argument("input", nargs="?", type=Path, help="sanitized file (default: stdin)")
-    parser.add_argument("--map", type=Path, metavar="FILE", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--map", type=Path, metavar="FILE")
+    source.add_argument("--vault", metavar="NAME", help="a private map filled by --vault")
     _io_options(parser)
     _common(parser)
     return parser
@@ -179,6 +188,45 @@ def _console_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--no-anim", action="store_true", help="keep the screen still")
     parser.add_argument("--no-color", action="store_true", help="same as setting NO_COLOR=1")
+    return parser
+
+
+def _vault_parser() -> argparse.ArgumentParser:
+    parser = _Parser(
+        prog="kuro-veil vault",
+        description="List the private maps of this user, or delete one.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--delete", metavar="NAME", help="forget the originals for good")
+    _common(parser)
+    return parser
+
+
+def _guard_parser() -> argparse.ArgumentParser:
+    parser = _Parser(
+        prog="kuro-veil guard",
+        description="Block prompts, file reads, and shell commands that carry sensitive data.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("action", nargs="?", choices=("status", "on", "off"), default="status")
+    parser.add_argument(
+        "--scope",
+        choices=guard_setup.SCOPES,
+        default="folder",
+        help="the current folder (default) or every project of this user",
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="with on: one more directory that may be read",
+    )
+    parser.add_argument(
+        "--strict-pii", action="store_true", help="with on: use the wider detectors"
+    )
+    _common(parser)
     return parser
 
 
@@ -289,6 +337,27 @@ def new_sanitizer(options: argparse.Namespace, config: Config) -> Sanitizer:
     return Sanitizer((*config.detectors, *(STRICT if options.strict_pii else ())), config.allow)
 
 
+def open_vault(options: argparse.Namespace, sanitizer: Sanitizer) -> None:
+    """Continue the private map of a vault. It is written back by the same steps as --map."""
+    if options.vault is None:
+        return
+    if options.map or options.force or options.check:
+        raise KuroVeilError("--vault cannot be combined with --map, --force, or --check")
+    path = private_state.vault(options.vault)
+    private_state.ensure()
+    options.vault_data = None
+    if os.path.lexists(path):
+        options.vault_data = _read_vault(path)
+        sanitizer.resume(load_mapping(options.vault_data.decode("utf-8", "replace")))
+    options.map, options.force = path, True
+
+
+def _read_vault(path: Path) -> bytes:
+    if io_safety.is_link(path):
+        raise KuroVeilError("the vault must not be a link")
+    return io_safety.read_file(path, 8 * io_safety.DEFAULT_MAX_BYTES)
+
+
 def validate(options: argparse.Namespace) -> None:
     if bool(options.in_dir) != bool(options.out_dir) and not (options.check and options.in_dir):
         raise KuroVeilError("--in-dir and --out-dir go together")
@@ -347,6 +416,8 @@ def saved_map(sanitizer: Sanitizer, options: argparse.Namespace) -> Iterator[Non
             previous = options.map.read_bytes()
         except OSError:
             raise KuroVeilError(f"{_name(options.map)}: cannot read the previous map") from None
+    if options.vault and previous != options.vault_data:
+        raise KuroVeilError("the vault changed meanwhile and was left alone; run it again")
     data = dump_mapping(sanitizer.mapping).encode("ascii")
     _store(options.map, data, private=True, overwrite=options.force)
     try:
@@ -356,7 +427,7 @@ def saved_map(sanitizer: Sanitizer, options: argparse.Namespace) -> Iterator[Non
         if previous is not None:
             _store(options.map, previous, private=True)
         raise
-    if not options.quiet:
+    if not options.quiet and not options.vault:
         _warn(f"{_name(options.map)} holds the original values; keep it private")
 
 
@@ -457,6 +528,7 @@ def _run_sanitize(arguments: Sequence[str]) -> int:
     validate(options)
     config = load_config(options)
     sanitizer = new_sanitizer(options, config)
+    open_vault(options, sanitizer)
     if options.check:
         return _check(options, sanitizer)
     # Outputs are written last: a failure anywhere before leaves nothing half sanitized.
@@ -469,6 +541,10 @@ def _run_sanitize(arguments: Sequence[str]) -> int:
 def unmask(options: argparse.Namespace) -> tuple[Document, str, int]:
     if options.clip and (options.input or options.output):
         raise KuroVeilError("--clip cannot be combined with an input file or --output")
+    if options.vault is not None:
+        options.map = private_state.vault(options.vault)
+        if not os.path.lexists(options.map):
+            raise KuroVeilError("there is no vault with that name")
     if options.output and _same_file(options.output, options.map):
         raise KuroVeilError("--output must not overwrite the map file")
     try:
@@ -492,6 +568,41 @@ def _run_restore(arguments: Sequence[str]) -> int:
     if mascot.is_interactive(sys.stderr) and not options.quiet:
         _warn(f"restored {replaced} placeholder(s)")
     return EXIT_OK
+
+
+def _run_vault(arguments: Sequence[str]) -> int:
+    options = _vault_parser().parse_args(arguments)
+    if options.delete is not None:
+        path = private_state.vault(options.delete)
+        try:
+            for left in private_state.unfinished(options.delete):
+                left.unlink(missing_ok=True)
+            path.unlink()
+        except FileNotFoundError:
+            raise KuroVeilError("there is no vault with that name") from None
+        except OSError:
+            raise KuroVeilError("cannot delete the vault") from None
+    if not options.quiet:
+        for name in private_state.vaults():
+            print(name)
+    return EXIT_OK
+
+
+def _run_guard(arguments: Sequence[str]) -> int:
+    options = _guard_parser().parse_args(arguments)
+    path = guard_setup.settings_path(options.scope)
+    if options.action != "on" and (options.root or options.strict_pii):
+        raise KuroVeilError("--root and --strict-pii only go with 'guard on'")
+    if options.action == "on":
+        guard_setup.turn_on(path, options.strict_pii, options.root)
+    elif options.action == "off":
+        guard_setup.turn_off(path)
+    found = guard_setup.status(path)
+    if not options.quiet:
+        print(f"Guard: {found.state} ({found.detail})\nSettings: {_name(path)}")
+        if options.action == "on":
+            print("Start a new session of the client, then run 'kuro-veil guard' to verify it.")
+    return EXIT_ERROR if found.state == guard_setup.FAILED else EXIT_OK
 
 
 def _console_ready() -> bool:
@@ -549,8 +660,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _dispatch(arguments: list[str]) -> int:
+    if arguments[:1] == ["hook"]:
+        from . import guard_hook
+
+        return guard_hook.run(arguments[1:])
     commands = {
         "restore": _run_restore,
+        "guard": _run_guard,
+        "vault": _run_vault,
         "mascot": _run_mascot,
         "menu": _run_console,
         "console": _run_console,

@@ -13,10 +13,11 @@ MODULES = {
 
 # An allowlist, so a new networking module fails here even if nobody thought of naming it.
 ALLOWED_IMPORTS = {
-    "__future__", "argparse", "atexit", "bisect", "codecs", "collections", "contextlib", "ctypes",
-    "dataclasses", "datetime", "io", "ipaddress", "itertools", "json", "math", "msvcrt", "os",
-    "pathlib", "re", "secrets", "select", "shutil", "signal", "sre_constants", "sre_parse", "stat",
-    "subprocess", "sys", "termios", "threading", "time", "tty", "typing", "unicodedata", "yaml",
+    "__future__", "argparse", "atexit", "bisect", "codecs", "collections", "contextlib", "copy",
+    "ctypes", "dataclasses", "datetime", "io", "ipaddress", "itertools", "json", "math", "msvcrt",
+    "os", "pathlib", "re", "secrets", "select", "shutil", "signal", "sre_constants", "sre_parse",
+    "stat", "subprocess", "sys", "termios", "threading", "time", "tty", "typing", "unicodedata",
+    "yaml",
 }  # fmt: skip
 FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__"}
 
@@ -48,7 +49,7 @@ def test_no_dynamic_code():
 
 def test_processes_and_libraries_are_confined():
     users = {name for name, tree in MODULES.items() if "subprocess" in set(imports(tree))}
-    assert users == {"clipboard.py"}
+    assert users == {"processes.py"}
     loaded = {
         node.args[0].value
         for tree in MODULES.values()

@@ -69,7 +69,7 @@ extend-exclude = ["src/kuro_veil/mascot_frames.py"]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
-"src/kuro_veil/clipboard.py" = ["S603"]
+"src/kuro_veil/processes.py" = ["S603"]
 "installer/build_windows.py" = ["S603"]
 "tests/*" = ["S101", "S105", "S106", "S603", "S108", "S104", "S311", "S607"]
 

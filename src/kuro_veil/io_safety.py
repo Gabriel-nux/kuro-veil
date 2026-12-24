@@ -123,7 +123,7 @@ def typed_path(text: str) -> Path:
     return path
 
 
-def _is_link(entry: os.DirEntry[str]) -> bool:
+def is_link(entry: os.DirEntry[str] | Path) -> bool:
     if entry.is_symlink():
         return True
     # Junctions are not symlinks to Python. Cloud placeholders also use reparse tags and are fine.
@@ -144,7 +144,7 @@ def walk(base: Path) -> Iterator[PurePath]:
             raise KuroVeilError(f"cannot list the directory: {_reason(error)}") from None
         for entry in listing:
             relative = current / entry.name
-            if _is_link(entry):
+            if is_link(entry):
                 raise KuroVeilError("links inside the input directory are not followed")
             contained(base, relative)
             if entry.is_dir(follow_symlinks=False):

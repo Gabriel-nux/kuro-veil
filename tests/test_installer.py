@@ -12,7 +12,7 @@ from pathlib import Path
 
 import install_kuro_veil as setup
 import pytest
-from conftest import ROOT
+from conftest import REAL_LOCAL, ROOT
 
 EXPAND, PLAIN = 2, 1
 LONG = ";".join(rf"C:\Tools\number {index}\bin" for index in range(120))
@@ -614,7 +614,7 @@ def test_real_folders_are_found():
     from windows_shell import Shell
 
     shell = Shell()
-    assert os.path.normcase(shell.folder("local")) == os.path.normcase(os.environ["LOCALAPPDATA"])
+    assert os.path.normcase(shell.folder("local")) == os.path.normcase(REAL_LOCAL)
     assert shell.folder("programs").name == "Programs"
     assert shell.is_local_drive(os.environ["SYSTEMDRIVE"] + "\\")
     assert not shell.is_local_drive("\\\\localhost\\nothing\\")
