@@ -81,6 +81,17 @@ from kuro_veil.cli import main
 assert main([{str(source)!r}, "-o", {str(clean)!r}, "--map", {str(saved)!r}, "--stats"]) == 0
 assert main(["restore", "--map", {str(saved)!r}, {str(clean)!r}]) == 0
 assert main(["mascot"]) == 0
+import io, os
+from kuro_veil import keyboard, tui
+typed = iter(["6", "\\t", "q", "5", *{str(source)!r}, "\\r", "\\r", "q"])
+def read():
+    sweeping = any("VEIL SWEEP" in line for line in console._shown)
+    return [] if sweeping else [next(typed)]
+size = os.terminal_size((100, 30))
+keys = keyboard.Keyboard(read)
+console = tui.Console(io.StringIO(), keys, color=False, animate=False, size=lambda: size)
+console.run()
+assert "LEAKS DETECTED (1)" in console.out.getvalue()
 assert "socket" not in sys.modules
 """
     command = [sys.executable, "-c", script]

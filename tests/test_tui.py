@@ -1,0 +1,473 @@
+import io
+import json
+import os
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+
+import pytest
+import samples as s
+from test_io_safety import link_directory
+
+from kuro_veil import clipboard, keyboard, mascot, theme, tui
+from kuro_veil.detectors import LABELS
+
+TEXT = f"cpf {s.CPF}\nkey {s.LLM_KEY}\nmail {s.EMAIL}\nurl {s.DB_URL}\n"
+RAW = (s.CPF, s.LLM_KEY, s.EMAIL, s.DB_URL, "s3cr3t")
+ESCAPE = "\x1b]0;pwn\x07"
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
+@pytest.fixture
+def board(monkeypatch):
+    held = [TEXT]
+    monkeypatch.setattr(clipboard, "read", lambda: held[-1])
+    monkeypatch.setattr(clipboard, "write", held.append)
+    return held
+
+
+class Session:
+    """A console with scripted keys, a fake clock, and everything it ever wrote."""
+
+    def __init__(self, *script, cols=100, lines=30, color=True, animate=False):
+        self.script, self.now, self.pages = list(script), 0.0, []
+        self.reads, self.last = 0, ""
+        self.size = os.terminal_size((cols, lines))
+        self.out = io.StringIO()
+        self.console = tui.Console(
+            self.out,
+            keyboard.Keyboard(self.read),
+            color=color,
+            animate=animate,
+            clock=lambda: self.now,
+            sleep=self.sleep,
+            size=lambda: self.size,
+        )
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def screen(self):
+        return theme.strip_ansi("\n".join(self.console._shown))
+
+    def read(self):
+        shown = self.screen()
+        if "VEIL SWEEP" in shown:
+            time.sleep(0.001)  # the worker is a real thread
+            return ""
+        self.reads += 1
+        assert self.reads < 20_000, f"stuck on:\n{shown}"
+        # A paste ends only once the input goes quiet, so the next key has to wait.
+        ended = "characters" in shown and self.last in ("END\n", "\x1a", "\x04")
+        if ended:
+            return ""
+        assert self.script, f"no keys left on:\n{shown}"
+        self.pages.append(shown)
+        self.last = self.script.pop(0)
+        return self.last
+
+    def run(self):
+        self.console.run()
+        written = self.out.getvalue()
+        for value in RAW:
+            assert value not in theme.strip_ansi(written)
+        assert "pwn" not in written and "\x1b]" not in written and "\x07" not in written
+        return self
+
+    def saw(self, text):
+        return any(text in page for page in self.pages)
+
+
+def test_every_detector_is_described():
+    assert set(tui.DETECTORS) == set(LABELS)
+
+
+@pytest.mark.parametrize(
+    "size", [(84, 24), (200, 60), (83, 40), (120, 20), (40, 12), (9, 3), (1, 1)]
+)
+@pytest.mark.parametrize("color", [True, False])
+def test_every_screen_fits_the_terminal(size, color):
+    session = Session(cols=size[0], lines=size[1], color=color, animate=True)
+    console = session.console
+    console.log("CLIP", "2 API_KEY, 1 CPF")
+    for session.now in (0.0, 1.3, 7.7):
+        for lines in (console.home(), console._page("T", console._portrait(3), "[q] Back")):
+            console.draw(lines)
+            assert len(console._shown) <= size[1]
+            assert max(map(theme.width, console._shown)) <= max(1, size[0] - 1)
+            assert color or not any("\x1b" in line for line in console._shown)
+
+
+def test_full_and_compact_layouts():
+    full = Session(cols=84, lines=24)
+    full.console.draw(full.console.home())
+    shown = full.screen().split("\n")
+    assert len(shown) == 24
+    assert "MODULES" in full.screen() and "SESSION LOG" in full.screen()
+    assert "ZERO EGRESS (AST-VERIFIED)" in full.screen()
+    assert shown[-1].startswith("[↑↓/jk] Move") and "AIR-GAPPED" in shown[-1]
+    assert {len(line) for line in shown[12:22]} == {83}
+    compact = Session(cols=83, lines=24)
+    compact.console.draw(compact.console.home())
+    assert "╭" not in compact.screen() and "[06]" in compact.screen()
+
+
+def test_navigation_wraps_and_quits():
+    session = Session("j", "\x1b[B", "k", "k", "k", "A", "x", "q")
+    session.run()
+    assert session.console.selected == 5
+    assert session.console.animate
+    assert Session("\x1b").run().console.selected == 0
+
+
+def test_frames_are_single_synchronized_writes_without_clearing():
+    session = Session(animate=True)
+    writes = []
+    session.out.write = writes.append
+    for _ in range(5):
+        session.console.draw(session.console.home())
+        session.now += tui.TICK
+    assert len(writes) == 5
+    assert all(w.startswith(tui.SYNC_ON + "\x1b[H") and w.endswith(tui.SYNC_OFF) for w in writes)
+    assert "\x1b[J" in writes[0]
+    assert not any("\x1b[J" in w or "\x1b[2J" in w for w in writes[1:])
+
+
+def test_still_screen_is_not_written_again():
+    session = Session()
+    session.console.draw(session.console.home())
+    size = len(session.out.getvalue())
+    session.now += 10
+    session.console.draw(session.console.home())
+    assert len(session.out.getvalue()) == size
+
+
+def test_animations_move_every_part_of_the_home_screen():
+    session = Session(cols=84, lines=24, animate=True)
+    first = session.console.home()
+    session.now = 0.5
+    second = session.console.home()
+    changed = {row for row in range(24) if first[row] != second[row]}
+    assert {1, 2, 3, 11, 13, 22, 23} <= changed
+
+
+def test_keys_are_answered_within_one_poll():
+    session = Session("j", animate=True)
+    slept = []
+    session.console.sleep = lambda seconds: (slept.append(seconds), session.sleep(seconds))
+    session.script.insert(0, "")
+    assert session.console.key(session.console.home) == "j"
+    assert slept == [tui.POLL]
+
+
+def test_text_pasted_on_the_home_screen_presses_nothing(board):
+    session = Session("1" * 40, "q").run()
+    assert board == [TEXT]
+    assert "pasted text ignored" in session.console.history[-1]
+
+
+def test_clipboard_veil_and_map(board, tmp_path):
+    session = Session("1", "s", *"m.map.json", "\r", "\r", "q").run()
+    masked = "cpf [CPF_1]\nkey [API_KEY_1]\nmail [EMAIL_1]\nurl [DB_URL_1]\n"
+    assert board == [TEXT, masked]
+    assert session.saw("ENTITY") and session.saw("cpf [CPF_1]") and session.saw(" ms")
+    entries = json.loads((tmp_path / "m.map.json").read_text())["entries"]
+    assert entries["[EMAIL_1]"] == s.EMAIL
+    assert any("CLIP :: 1 CPF" in line for line in session.console.history)
+    assert any("keep it private" in line for line in session.console.history)
+
+
+def test_clean_clipboard_is_not_rewritten(board):
+    board[:] = ["nothing here"]
+    assert Session("1", "\r", "q").run().saw("left as it was")
+    assert board == ["nothing here"]
+
+
+def test_existing_map_is_never_replaced(board, tmp_path):
+    (tmp_path / "m.json").write_text("precious")
+    session = Session("1", "s", *"m.json", "\r", "\x1b", "q").run()
+    assert session.saw("already exists; choose another name")
+    assert (tmp_path / "m.json").read_text() == "precious"
+
+
+@pytest.mark.parametrize("ending", ["END\n", "\x1a", "\x04"])
+def test_live_sanitizer_masks_hidden_input(board, ending):
+    session = Session("2", TEXT, ending, "c", "\r", "q").run()
+    assert session.saw(f"{len(TEXT)} characters, 4 lines")
+    assert board[-1] == "cpf [CPF_1]\nkey [API_KEY_1]\nmail [EMAIL_1]\nurl [DB_URL_1]\n"
+
+
+def test_end_inside_a_paste_does_not_cut_it(board):
+    Session("2", "BEGIN\nEND\n", f"{s.EMAIL}\n", "END\n", "c", "\r", "q").run()
+    assert board[-1] == "BEGIN\nEND\n[EMAIL_1]\n"
+
+
+def test_escapes_cannot_join_a_secret_in_the_preview(board):
+    split = s.EMAIL.replace("@", f"@{ESCAPE}\x1b[0m")
+    board[:] = [f"{s.CPF} {split}"]
+    session = Session("1", "\r", "q").run()
+    assert session.saw("[EMAIL_1]")
+
+
+def test_sweep_writes_a_clean_file_and_asks_before_replacing(tmp_path):
+    (tmp_path / "in.log").write_text(TEXT)
+    session = Session("3", *"in.log", "\r", "\r", *"m.map.json", "\r", "\r", "q").run()
+    clean = tmp_path / "in.clean.log"
+    assert "[CPF_1]" in clean.read_text()
+    assert (tmp_path / "m.map.json").exists()
+    assert session.saw("ENTITY TYPE") and session.saw("in.log")
+
+    clean.write_text("mine")
+    Session("3", *"in.log", "\r", "\r", "\r", "\x1b", "q").run()
+    assert clean.read_text() == "mine"
+    Session("3", *"in.log", "\r", "\r", "\r", "y", "\r", "q").run()
+    assert "[CPF_1]" in clean.read_text()
+
+
+def test_sweep_cleans_a_directory(tmp_path):
+    (tmp_path / "logs/sub").mkdir(parents=True)
+    (tmp_path / "logs/a.txt").write_text(TEXT)
+    (tmp_path / "logs/sub/b.txt").write_text(s.EMAIL)
+    session = Session("3", *"logs", "\r", "\r", "\r", "\r", "q").run()
+    assert session.saw("2 file(s) written")
+    assert (tmp_path / "logs-clean/sub/b.txt").read_text() == "[EMAIL_1]"
+
+
+def test_unveil_restores_the_clipboard_and_files(board, tmp_path):
+    (tmp_path / "m.json").write_text(json.dumps({"version": 1, "entries": {"[EMAIL_1]": s.EMAIL}}))
+    board[:] = ["ask [EMAIL_1]"]
+    session = Session("4", *"m.json", "\r", "1", "\r", "q").run()
+    assert board[-1] == f"ask {s.EMAIL}"
+    assert session.saw("1 value(s) restored to the clipboard")
+
+    (tmp_path / "answer.txt").write_text("to [EMAIL_1]")
+    Session("4", *"m.json", "\r", "2", *"answer.txt", "\r", "\r", "\r", "q").run()
+    assert (tmp_path / "answer.restored.txt").read_text() == f"to {s.EMAIL}"
+
+
+def test_audit_shows_types_and_counts_only(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/bad.txt").write_text(TEXT + s.EMAIL)
+    (tmp_path / "src/logo.bin").write_bytes(b"\0")
+    session = Session("5", *"src", "\r", "\r", "q").run()
+    assert session.saw("LEAKS DETECTED (5)")
+    assert session.saw("bad.txt") and session.saw("skipped")
+    assert (tmp_path / "src/bad.txt").read_text() == TEXT + s.EMAIL
+    (tmp_path / "ok.txt").write_text("fine")
+    assert Session("5", *"ok.txt", "\r", "\r", "q").run().saw("CLEAN (0 LEAKS)")
+
+
+def test_file_names_are_neutralized_and_masked(tmp_path):
+    console = Session().console
+    assert tui.display(f"{ESCAPE}\x1b[2J{s.EMAIL}.log\x9b1m") == "[EMAIL_1]"
+    (tmp_path / f"{s.CPF}.txt").write_text(s.EMAIL)
+    assert Session("5", ".", "\r", "\r", "q").run().saw("[CPF_1].txt")
+    assert console.history.maxlen == 50
+
+
+def test_escape_in_an_error_or_a_typed_path_is_neutralized(tmp_path):
+    Session("5", *f"{ESCAPE}{s.CPF}", "\r", "\x1b", "q").run()
+    if os.name == "posix":
+        (tmp_path / f"{ESCAPE}a.txt").write_text(s.EMAIL)
+        assert Session("5", ".", "\r", "\r", "q").run().saw("a.txt")
+
+
+BLOCKED = ["../in.log", "sub/../../in.log", "missing.txt", s.EMAIL]
+if os.name == "nt":
+    BLOCKED += ["in.log:ads", "NUL", "\\\\.\\C:", "C:\\", "C:in.log"]
+
+
+@pytest.mark.parametrize("module", ["3", "4", "5"])
+@pytest.mark.parametrize("path", BLOCKED)
+def test_unsafe_sources_are_blocked(tmp_path, module, path):
+    (tmp_path / "in.log").write_text(TEXT)
+    before = sorted(tmp_path.iterdir())
+    session = Session(module, *path, "\r", "\x1b", "q").run()
+    assert any(map(session.saw, ("not allowed", "does not exist", "escapes its base")))
+    assert sorted(tmp_path.iterdir()) == before
+
+
+@pytest.mark.parametrize("path", ["../out.log", *(["out.log:ads"] if os.name == "nt" else [])])
+def test_unsafe_targets_and_maps_are_blocked(tmp_path, board, path):
+    (tmp_path / "in.log").write_text(TEXT)
+    assert Session("3", *"in.log", "\r", *path, "\r", "\x1b", "q").run().saw("not allowed")
+    assert Session("3", *"in.log", "\r", "\r", *path, "\r", "\x1b", "q").run().saw("not allowed")
+    assert Session("1", "s", *path, "\r", "\x1b", "q").run().saw("not allowed")
+    assert [p.name for p in tmp_path.iterdir()] == ["in.log"]
+
+
+def test_link_that_leaves_the_directory_is_blocked(tmp_path, monkeypatch):
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside/x.txt").write_text(s.EMAIL)
+    (tmp_path / "work").mkdir()
+    link_directory(tmp_path / "work/link", tmp_path / "outside")
+    monkeypatch.chdir(tmp_path / "work")
+    assert Session("5", *"link", "\r", "\x1b", "q").run().saw("escapes its base")
+    absolute = str(tmp_path / "work/link")
+    assert Session("5", *absolute, "\r", "\x1b", "q").run().saw("escapes its base")
+
+
+def test_failures_never_show_the_text(board, monkeypatch):
+    def explode(self, text):
+        raise RuntimeError(text)
+
+    monkeypatch.setattr(tui.Sanitizer, "scan", explode)
+    monkeypatch.setattr(tui.cli, "redact", str)
+    session = Session("1", "\r", "q").run()
+    assert session.saw("internal error (RuntimeError)")
+    assert board == [TEXT]
+
+
+def test_broken_config_blocks_every_action(board, tmp_path):
+    (tmp_path / ".kuroveil.yaml").write_text("disable: 3")
+    session = Session("1", "\r", "q").run()
+    assert session.saw("INVALID") and session.saw("BLOCKED")
+    assert board == [TEXT]
+
+
+def test_weaker_config_is_announced(tmp_path):
+    (tmp_path / ".kuroveil.yaml").write_text(
+        "disable: [EMAIL]\nrules: [{name: BADGE, pattern: 'B-[0-9]{4}'}]\n"
+    )
+    session = Session("6", "\t", "\t", "q", "q").run()
+    assert any("disables EMAIL" in line for line in session.console.history)
+    assert session.saw("OFF") and session.saw("BADGE")
+
+
+def test_gallery_controls():
+    session = Session("6", " ", "+", "-", "-", "\t", "\x1b", "q", lines=40).run()
+    assert session.saw("Pause") and session.saw("Play")
+    assert session.saw("Speed 2x") and session.saw("Speed 0.5x")
+    assert session.saw("network prefix, length, Luhn")
+
+
+def test_long_results_scroll(tmp_path):
+    (tmp_path / "in").mkdir()
+    for index in range(60):
+        (tmp_path / f"in/f{index:02}.txt").write_text(s.EMAIL)
+    session = Session("5", *"in", "\r", *"j" * 60, "k", "\r", "q").run()
+    assert session.saw("f00.txt") and session.saw("f59.txt")
+
+
+def test_sweep_animation_lasts_a_moment_and_can_be_skipped(board):
+    session = Session("1", "\r", "q", animate=True).run()
+    assert "VEIL SWEEP" in theme.strip_ansi(session.out.getvalue())
+    assert session.now >= tui.SWEEP
+    quick = Session(animate=True)
+    quick.console.keys = keyboard.Keyboard(lambda: "a")
+    assert quick.console.attempt("T", "T", lambda: 7) == 7
+    assert not quick.console.animate and quick.now < tui.SWEEP
+
+
+class Screen(io.StringIO):
+    def fileno(self):
+        return 1
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
+def test_terminal_is_restored_when_the_console_dies(monkeypatch, error):
+    def broken():
+        raise error
+
+    @contextmanager
+    def session(_):
+        yield keyboard.Keyboard(broken)
+
+    out = Screen()
+    monkeypatch.setattr(keyboard, "session", session)
+    with pytest.raises(error):
+        tui.run(None, out, color=True, animate=True)
+    assert out.getvalue().startswith("\x1b[?1049h" + mascot.HIDE_CURSOR)
+    assert out.getvalue().endswith(tui.LEAVE)
+    assert all(code in tui.LEAVE for code in ("\x1b[0m", "\x1b[?25h", "\x1b[?1049l", "\x1b[?7h"))
+
+
+def test_ctrl_c_during_a_sweep_restores_the_streams(board):
+    session = Session(animate=True)
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    session.console.keys = keyboard.Keyboard(interrupt)
+    before = sys.stderr
+    with pytest.raises(KeyboardInterrupt):
+        session.console.clipboard()
+    assert sys.stderr is before
+    assert board == [TEXT]
+
+
+if os.name == "nt":
+
+    def test_real_windows_console(tmp_path):
+        report = tmp_path / "report.json"
+        (tmp_path / "bad.txt").write_text(TEXT)
+        hidden = subprocess.STARTUPINFO()
+        hidden.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        driver = os.path.join(os.path.dirname(__file__), "windows_console.py")
+        environ = {k: v for k, v in os.environ.items() if k not in ("COLUMNS", "LINES", "NO_COLOR")}
+        done = subprocess.run(
+            [sys.executable, driver, str(report)],
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
+            startupinfo=hidden,
+            cwd=tmp_path,
+            env=environ,
+            timeout=60,
+        )
+        result = json.loads(report.read_text("utf-8"))
+        assert done.returncode == 0, result
+        assert "ZERO EGRESS" in result["home"]
+        assert "12000 characters" in result["paste"]
+        assert "[EMAIL_1]" in result["masked"]
+        assert "LEAKS DETECTED" in result["audit"]
+        assert not any(value in page for page in result.values() for value in RAW if page != 0)
+        assert result["after"] == result["before"]
+        assert "MODULES" not in result["left"]
+
+
+if os.name == "posix":
+
+    def test_real_terminal(tmp_path):
+        import pty
+        import select
+        import termios
+
+        leader, follower = pty.openpty()
+        before = termios.tcgetattr(follower)
+        (tmp_path / "bad.txt").write_text(TEXT)
+        process = subprocess.Popen(
+            [sys.executable, "-m", "kuro_veil"],
+            stdin=follower,
+            stdout=follower,
+            stderr=follower,
+            env={**os.environ, "TERM": "xterm-256color", "COLUMNS": "100", "LINES": "30"},
+        )
+        shown = b""
+
+        def wait(text):
+            nonlocal shown
+            start = len(shown)
+            while text not in theme.strip_ansi(shown[start:].decode("utf-8", "ignore")):
+                assert select.select([leader], [], [], 30)[0]
+                shown += os.read(leader, 65536)
+
+        wait("MODULES")
+        os.write(leader, b"5")
+        wait("File or directory")
+        os.write(leader, b"bad.txt\r")
+        wait("LEAKS DETECTED")
+        os.write(leader, b"\r")
+        wait("MODULES")
+        os.write(leader, b"\x03")
+        while select.select([leader], [], [], 2)[0]:
+            shown += os.read(leader, 65536)
+        assert process.wait(timeout=30) == 130
+        assert shown.endswith(tui.LEAVE.encode())
+        assert termios.tcgetattr(follower) == before
+        assert not any(value.encode() in shown for value in RAW)
+        os.close(leader)
+        os.close(follower)

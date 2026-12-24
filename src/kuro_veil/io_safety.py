@@ -101,6 +101,24 @@ def contained(base: Path, relative: PurePath) -> Path:
     return target
 
 
+def typed_path(text: str) -> Path:
+    """Check a path typed in the console: no '..', no streams, no link that leads elsewhere."""
+    text = text.strip().strip("\"'")
+    if not text or not text.isprintable():
+        raise KuroVeilError("type the path of a file or directory")
+    path = check_path(Path(text))
+    if ".." in path.parts:
+        raise KuroVeilError("'..' is not allowed in a path")
+    base, relative = (path.parent, path.name) if path.is_absolute() else (Path(), path)
+    try:
+        contained(base, PurePath(relative))
+        if not path.resolve().name:
+            raise KuroVeilError("a whole drive is not allowed; choose a directory")
+    except (OSError, RuntimeError):  # a loop of links
+        raise KuroVeilError("cannot resolve the path") from None
+    return path
+
+
 def _is_link(entry: os.DirEntry[str]) -> bool:
     if entry.is_symlink():
         return True

@@ -30,6 +30,9 @@ _SDDL_REVISION_1 = 1
 _ENABLE_VT = 0x0004
 _CF_UNICODETEXT = 13
 _GMEM_MOVEABLE = 0x0002
+_KEY_EVENT = 1
+_VK_MENU = 0x12
+_READ_BATCH = 4096
 
 
 class _SecurityAttributes(ctypes.Structure):
@@ -37,6 +40,20 @@ class _SecurityAttributes(ctypes.Structure):
         ("length", wintypes.DWORD),
         ("descriptor", wintypes.LPVOID),
         ("inherit", wintypes.BOOL),
+    )
+
+
+class _InputRecord(ctypes.Structure):
+    """INPUT_RECORD seen as a key event; the union of the other kinds has the same size."""
+
+    _fields_ = (
+        ("kind", wintypes.WORD),
+        ("down", wintypes.BOOL),
+        ("repeat", wintypes.WORD),
+        ("key", wintypes.WORD),
+        ("scan", wintypes.WORD),
+        ("unit", wintypes.WORD),
+        ("state", wintypes.DWORD),
     )
 
 
@@ -54,6 +71,11 @@ _declare(
 )  # fmt: skip
 _declare(_kernel32.GetConsoleMode, wintypes.BOOL, wintypes.HANDLE, wintypes.LPDWORD)
 _declare(_kernel32.SetConsoleMode, wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD)
+_declare(_kernel32.GetNumberOfConsoleInputEvents, wintypes.BOOL, wintypes.HANDLE, wintypes.LPDWORD)
+_declare(
+    _kernel32.ReadConsoleInputW, wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(_InputRecord),
+    wintypes.DWORD, wintypes.LPDWORD,
+)  # fmt: skip
 _declare(_kernel32.GlobalAlloc, wintypes.HGLOBAL, wintypes.UINT, ctypes.c_size_t)
 _declare(_kernel32.GlobalFree, wintypes.HGLOBAL, wintypes.HGLOBAL)
 _declare(_kernel32.GlobalLock, wintypes.LPVOID, wintypes.HGLOBAL)
@@ -150,6 +172,33 @@ def enable_vt(descriptor: int) -> bool:
     # The mode belongs to the console and would outlive this process.
     atexit.register(_kernel32.SetConsoleMode, handle, mode.value)
     return True
+
+
+def is_console(descriptor: int) -> bool:
+    try:
+        handle = msvcrt.get_osfhandle(descriptor)
+    except OSError:
+        return False
+    return bool(_kernel32.GetConsoleMode(handle, ctypes.byref(wintypes.DWORD())))
+
+
+def read_keys(descriptor: int) -> list[tuple[int, str]]:
+    """Take the waiting key presses as (virtual key, character), without blocking."""
+    handle = msvcrt.get_osfhandle(descriptor)
+    waiting, taken = wintypes.DWORD(), wintypes.DWORD()
+    _check(_kernel32.GetNumberOfConsoleInputEvents(handle, ctypes.byref(waiting)))
+    if not waiting.value:
+        return []
+    size = min(waiting.value, _READ_BATCH)
+    records = (_InputRecord * size)()
+    _check(_kernel32.ReadConsoleInputW(handle, records, size, ctypes.byref(taken)))
+    keys = []
+    for record in records[: taken.value]:
+        # Pasted characters missing from the keyboard layout arrive when Alt is released.
+        pressed = record.down or (record.key == _VK_MENU and record.unit)
+        if record.kind == _KEY_EVENT and pressed:
+            keys += [(record.key, chr(record.unit))] * max(1, record.repeat if record.down else 1)
+    return keys
 
 
 @contextmanager

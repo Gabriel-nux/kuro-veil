@@ -9,10 +9,11 @@ import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
-from . import __version__, clipboard, io_safety, mascot
+from . import __version__, clipboard, io_safety, keyboard, mascot
 from .config import CONFIG_NAME, MAX_CONFIG_BYTES, Config, parse_config
 from .errors import KuroVeilError
 from .io_safety import BinaryInputError, Document
@@ -20,9 +21,12 @@ from .sanitizer import Sanitizer, dump_mapping, load_mapping, restore
 
 EXIT_OK, EXIT_FOUND, EXIT_ERROR, EXIT_INTERRUPTED = 0, 1, 2, 130
 
-DESCRIPTION = "Mask PII and secrets in text, 100% offline. Reads stdin when no file is given."
+DESCRIPTION = """\
+Mask PII and secrets in text, 100% offline. Reads stdin when no file is given.
+On a terminal, run it with no arguments to open the interactive console."""
 EPILOG = """\
 commands:
+  kuro-veil menu [--no-anim]             open the interactive console
   kuro-veil restore --map FILE [input]   put the original values back
   kuro-veil mascot                       watch Kuro in the terminal
 
@@ -33,6 +37,14 @@ examples:
 
 exit status: 0 clean or done, 1 sensitive data found by --check, 2 error
 """
+
+
+@dataclass
+class Masked:
+    path: Path | None
+    document: Document
+    text: str
+    counts: Counter[str]
 
 
 def redact(message: object) -> str:
@@ -152,6 +164,30 @@ def _mascot_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _console_parser() -> argparse.ArgumentParser:
+    parser = _Parser(
+        prog="kuro-veil menu",
+        description="Open the interactive console.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--no-anim", action="store_true", help="keep the screen still")
+    parser.add_argument("--no-color", action="store_true", help="same as setting NO_COLOR=1")
+    return parser
+
+
+def sanitize_options(**values: object) -> argparse.Namespace:
+    """The defaults of the command line, for callers that do not have one."""
+    options = _sanitize_parser().parse_args([])
+    vars(options).update(values)
+    return options
+
+
+def restore_options(map: Path, **values: object) -> argparse.Namespace:
+    options = _restore_parser().parse_args(["--map", "-"])
+    vars(options).update(values, map=map)
+    return options
+
+
 def _warn(message: object) -> None:
     try:
         safe = redact(message)
@@ -229,7 +265,7 @@ def _same_file(first: Path, second: Path) -> bool:
     return os.path.normcase(first.resolve()) == os.path.normcase(second.resolve())
 
 
-def _load_config(options: argparse.Namespace) -> Config:
+def load_config(options: argparse.Namespace) -> Config:
     path = options.config or Path(CONFIG_NAME)
     if options.no_config or (options.config is None and not path.exists()):
         return Config()
@@ -242,7 +278,7 @@ def _load_config(options: argparse.Namespace) -> Config:
     return config
 
 
-def _validate(options: argparse.Namespace) -> None:
+def validate(options: argparse.Namespace) -> None:
     if bool(options.in_dir) != bool(options.out_dir) and not (options.check and options.in_dir):
         raise KuroVeilError("--in-dir and --out-dir go together")
     if options.in_dir and (options.inputs or options.output or options.clip):
@@ -290,7 +326,7 @@ def _load_directory(options: argparse.Namespace) -> list[tuple[Path, Document]]:
 
 
 @contextmanager
-def _saved_map(sanitizer: Sanitizer, options: argparse.Namespace) -> Iterator[None]:
+def saved_map(sanitizer: Sanitizer, options: argparse.Namespace) -> Iterator[None]:
     if not options.map:
         yield
         return
@@ -347,7 +383,7 @@ def _report(verb: str, counts: Counter[str], options: argparse.Namespace) -> Non
         mascot.show(sys.stderr, caption, color)
 
 
-def _check(options: argparse.Namespace, sanitizer: Sanitizer) -> int:
+def findings(options: argparse.Namespace, sanitizer: Sanitizer) -> Iterator[tuple[Path, int, str]]:
     documents: Iterable[tuple[Path, Document]]
     if options.in_dir:
         documents = ((options.in_dir / p, d) for p, d in _load_directory(options))
@@ -356,58 +392,69 @@ def _check(options: argparse.Namespace, sanitizer: Sanitizer) -> int:
     else:
         name = "<clipboard>" if options.clip else "<stdin>"
         documents = [(Path(name), _read_input(None, options))]
-    counts: Counter[str] = Counter()
     for path, document in documents:
         line, position = 1, 0
         for span in sanitizer.scan(document.text):
             line += document.text.count("\n", position, span.start)
             position = span.start
-            counts[span.label] += 1
-            if not options.quiet:
-                print(f"{_name(path)}:{line}: {span.label}", file=sys.stderr)
+            yield path, line, span.label
+
+
+def _check(options: argparse.Namespace, sanitizer: Sanitizer) -> int:
+    counts: Counter[str] = Counter()
+    for path, line, label in findings(options, sanitizer):
+        counts[label] += 1
+        if not options.quiet:
+            print(f"{_name(path)}:{line}: {label}", file=sys.stderr)
     _report("found", counts, options)
     return EXIT_FOUND if counts else EXIT_OK
 
 
+def mask(options: argparse.Namespace, sanitizer: Sanitizer) -> list[Masked]:
+    """Read and sanitize everything the options point to, without writing anything."""
+    documents: list[tuple[Path | None, Document]]
+    if options.in_dir:
+        documents = [*_load_directory(options)]
+        for _, document in documents:
+            sanitizer.reserve(document.text)
+    else:
+        path = options.inputs[0] if options.inputs else None
+        documents = [(path, _read_input(path, options))]
+    return [Masked(path, doc, *sanitizer.sanitize(doc.text)) for path, doc in documents]
+
+
+def commit(results: list[Masked], options: argparse.Namespace, sanitizer: Sanitizer) -> None:
+    if not options.in_dir:
+        with saved_map(sanitizer, options):
+            _write_output(results[0].document, results[0].text, options)
+        return
+    names = [result.path or Path() for result in results]
+    data = [result.document.encode(result.text) for result in results]
+    targets = list(_targets(options.out_dir, names))
+    with saved_map(sanitizer, options):
+        for target, name, content in zip(targets, names, data, strict=True):
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                raise KuroVeilError(f"{_name(name)}: cannot create the output file") from None
+            _store(target, content)
+
+
 def _run_sanitize(arguments: Sequence[str]) -> int:
     options = _sanitize_parser().parse_args(arguments)
-    _validate(options)
-    config = _load_config(options)
+    validate(options)
+    config = load_config(options)
     sanitizer = Sanitizer(config.detectors, config.allow)
     if options.check:
         return _check(options, sanitizer)
-
     # Outputs are written last: a failure anywhere before leaves nothing half sanitized.
-    if options.in_dir:
-        documents = _load_directory(options)
-        for _, document in documents:
-            sanitizer.reserve(document.text)
-        counts: Counter[str] = Counter()
-        results = []
-        for relative, document in documents:
-            text, found = sanitizer.sanitize(document.text)
-            counts += found
-            results.append((relative, document.encode(text)))
-        targets = list(_targets(options.out_dir, (relative for relative, _ in results)))
-        with _saved_map(sanitizer, options):
-            for target, (relative, data) in zip(targets, results, strict=True):
-                try:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                except OSError:
-                    message = f"{_name(relative)}: cannot create the output file"
-                    raise KuroVeilError(message) from None
-                _store(target, data)
-    else:
-        document = _read_input(options.inputs[0] if options.inputs else None, options)
-        text, counts = sanitizer.sanitize(document.text)
-        with _saved_map(sanitizer, options):
-            _write_output(document, text, options)
-    _report("masked", counts, options)
+    results = mask(options, sanitizer)
+    commit(results, options, sanitizer)
+    _report("masked", sum((result.counts for result in results), Counter()), options)
     return EXIT_OK
 
 
-def _run_restore(arguments: Sequence[str]) -> int:
-    options = _restore_parser().parse_args(arguments)
+def unmask(options: argparse.Namespace) -> tuple[Document, str, int]:
     if options.clip and (options.input or options.output):
         raise KuroVeilError("--clip cannot be combined with an input file or --output")
     if options.output and _same_file(options.output, options.map):
@@ -419,10 +466,39 @@ def _run_restore(arguments: Sequence[str]) -> int:
     except KuroVeilError as error:
         raise _located(options.map, error) from None
     document = _read_input(options.input, options)
-    text, replaced = restore(document.text, mapping)
+    return document, *restore(document.text, mapping)
+
+
+def commit_unmasked(document: Document, text: str, options: argparse.Namespace) -> None:
     _write_output(document, text, options, private=True)
+
+
+def _run_restore(arguments: Sequence[str]) -> int:
+    options = _restore_parser().parse_args(arguments)
+    document, text, replaced = unmask(options)
+    commit_unmasked(document, text, options)
     if mascot.is_interactive(sys.stderr) and not options.quiet:
         _warn(f"restored {replaced} placeholder(s)")
+    return EXIT_OK
+
+
+def _console_ready() -> bool:
+    return (
+        keyboard.is_terminal(sys.stdin)
+        and sys.stdout is not None
+        and mascot.supports_escapes(sys.stdout)
+        and mascot.supports_blocks(sys.stdout)
+    )
+
+
+def _run_console(arguments: Sequence[str]) -> int:
+    options = _console_parser().parse_args(arguments)
+    if not _console_ready():
+        raise KuroVeilError("the console needs an interactive terminal")
+    from . import tui
+
+    color = not options.no_color and mascot.supports_color(sys.stdout)
+    tui.run(sys.stdin, sys.stdout, color=color, animate=not options.no_anim)
     return EXIT_OK
 
 
@@ -462,8 +538,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _dispatch(arguments: list[str]) -> int:
-    commands = {"restore": _run_restore, "mascot": _run_mascot}
+    commands = {
+        "restore": _run_restore,
+        "mascot": _run_mascot,
+        "menu": _run_console,
+        "console": _run_console,
+    }
     try:
+        # --no-anim belongs to the console alone. Any other option keeps meaning a pipe.
+        if (not arguments and _console_ready()) or (
+            "--no-anim" in arguments and set(arguments) <= {"--no-anim", "--no-color"}
+        ):
+            return _run_console(arguments)
         if arguments and arguments[0] in commands:
             return commands[arguments[0]](arguments[1:])
         return _run_sanitize(arguments)

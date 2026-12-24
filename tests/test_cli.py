@@ -367,6 +367,36 @@ def test_no_color_and_quiet_on_a_terminal(monkeypatch, tmp_path):
     assert screen.getvalue() == ""
 
 
+@pytest.mark.parametrize("args", [("menu",), ("console",), ("--no-anim",), ("menu", "--no-color")])
+def test_console_never_opens_on_a_pipe(args):
+    done = run(*args, data=TEXT.encode())
+    assert (done.returncode, done.stdout) == (2, b"")
+    assert done.stderr.strip() == b"kuro-veil: error: the console needs an interactive terminal"
+
+
+def test_null_device_is_not_a_terminal():
+    command = [sys.executable, "-m", "kuro_veil"]
+    null = subprocess.DEVNULL
+    assert subprocess.run(command, stdin=null, stdout=null, stderr=null, timeout=30).returncode == 0
+
+
+def test_console_opens_only_without_arguments(monkeypatch):
+    opened = []
+    monkeypatch.setattr(cli, "_console_ready", lambda: True)
+    monkeypatch.setattr(cli.mascot, "supports_color", lambda *_: True)
+    monkeypatch.setattr("kuro_veil.tui.run", lambda *_, **options: opened.append(options))
+    monkeypatch.setattr(cli, "_read_input", lambda *_: cli.Document(""))
+    monkeypatch.setattr(cli, "_write_output", lambda *_: None)
+    for args in ([], ["menu"], ["console"]):
+        assert cli.main(args) == 0
+        assert opened.pop() == {"color": True, "animate": True}
+    assert cli.main(["--no-anim", "--no-color"]) == 0
+    assert opened.pop() == {"color": False, "animate": False}
+    for args in (["-"], ["-q"], ["--no-color"], ["--check"], ["--stats"], ["--animate"]):
+        assert cli.main(args) == 0
+    assert opened == []
+
+
 def test_version_and_help():
     done = run("--version")
     assert (done.returncode, done.stderr) == (0, b"")
