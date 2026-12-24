@@ -23,7 +23,7 @@ from contextlib import suppress
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from kuro_veil import __version__, mascot
+from kuro_veil import __version__, guard_setup, mascot, private_state
 
 APP = "Kuro Veil"
 FOLDER = "KuroVeil"
@@ -50,6 +50,10 @@ Undo = list[Callable[[], object]]
 
 class SetupError(Exception):
     """A failure whose message is safe and useful to show."""
+
+
+class NotInstalledError(SetupError):
+    """There is nothing to remove, which is what an uninstall wants."""
 
 
 def is_link(path: Path) -> bool:
@@ -248,11 +252,10 @@ def _add_to_path(destination: Path, shell: Any, undo: Undo) -> bool:
     return True
 
 
-def _shortcuts(shell: Any) -> dict[str, Path]:
-    return {
-        MENU_MARK: shell.folder("programs") / APP / SHORTCUT,
-        DESKTOP_MARK: shell.folder("desktop") / SHORTCUT,
-    }
+def _shortcut(shell: Any, mark: str) -> Path:
+    if mark == DESKTOP_MARK:
+        return Path(shell.folder("desktop") / SHORTCUT)
+    return Path(shell.folder("programs") / APP / SHORTCUT)
 
 
 def _is_redirected(link: Path) -> bool:
@@ -271,9 +274,14 @@ def _add_shortcut(link: Path, destination: Path, shell: Any, undo: Undo) -> None
     shell.create_shortcut(link, destination / EXE, destination / ICON, shell.folder("profile"))
 
 
+def _is_registered(entry: Any, destination: Path) -> bool:
+    location = str(entry.get("InstallLocation", ("",))[0]) if entry else ""
+    return _same_entry(location, str(destination))
+
+
 def _marks(entry: Any, destination: Path) -> set[str]:
     """What an earlier setup added for this folder."""
-    if not entry or not _same_entry(str(entry.get("InstallLocation", ("",))[0]), str(destination)):
+    if not _is_registered(entry, destination):
         return set()
     return {mark for mark in (MENU_MARK, DESKTOP_MARK, PATH_MARK) if mark in entry}
 
@@ -303,9 +311,8 @@ def _register(destination: Path, shell: Any, marks: set[str], before: Any, undo:
 def _integrate(destination: Path, shell: Any, desktop: bool, undo: Undo) -> list[str]:
     before, notes = shell.read_entry(), []
     marks = _marks(before, destination)
-    for mark, link in _shortcuts(shell).items():
-        if mark == DESKTOP_MARK and not desktop:
-            continue
+    for mark in (MENU_MARK, DESKTOP_MARK) if desktop else (MENU_MARK,):
+        link = _shortcut(shell, mark)
         if os.path.lexists(link) and mark not in marks and not _is_redirected(link):
             notes.append(f"{link} was already there and was left alone")
             continue
@@ -358,13 +365,18 @@ def install(
 
 
 def uninstall(folder: str, shell: Any, running: Path | None = None) -> list[str]:
-    """Remove what install added and nothing else. Returns what had to stay."""
+    """Remove what install added and nothing else. Returns what had to stay.
+
+    An OSError means that nothing was changed. After the first removal, failures are only noted.
+    """
     destination = check_destination(folder, shell)
-    if not is_installed(destination):
-        raise SetupError("Kuro Veil is not installed there")
-    # Everything that may refuse to be read goes first, while nothing has changed yet.
     path, entry = shell.read_path(), shell.read_entry()
     marks = _marks(entry, destination)
+    if not is_installed(destination):
+        if destination.exists() and any(destination.iterdir()):
+            raise SetupError("Kuro Veil is not installed there")
+        if not _is_registered(entry, destination):
+            raise NotInstalledError("Kuro Veil is not installed there")
     try:
         (destination / EXE).unlink(missing_ok=True)
     except PermissionError:
@@ -378,38 +390,53 @@ def uninstall(folder: str, shell: Any, running: Path | None = None) -> list[str]
         except OSError:
             problems.append(f"{what} could not be removed")
 
+    def remove_shortcut(mark: str) -> None:
+        try:
+            link = _shortcut(shell, mark)
+        except FileNotFoundError:
+            return  # the folder is gone, and the shortcut with it
+        if _is_redirected(link):
+            problems.append(f"{link} is behind a link and was left alone")
+            return
+        link.unlink(missing_ok=True)
+        if link.parent.name == APP:
+            with suppress(OSError):
+                link.parent.rmdir()
+
+    def sweep() -> None:
+        for leftover in [p for p in destination.iterdir() if LEFTOVER.fullmatch(p.name)]:
+            if not is_link(leftover):
+                _discard(leftover)
+
+    # An entry left behind would point to nothing, and the client would block every prompt.
+    attempt(lambda: problems.extend(guard_setup.retire(destination / EXE)), "the Guard")
+    if private_state.vaults():
+        problems.append(f"{private_state.folder()} was kept, because it holds your private maps")
     if path and PATH_MARK in marks:
         value = without_entry(path[0], str(destination))
         if value != path[0]:
             attempt(lambda: shell.write_path(value or None, path[1]), "the PATH entry")
-    for mark, link in _shortcuts(shell).items():
-        if mark not in marks:
-            continue
-        if _is_redirected(link):
-            problems.append(f"{link} is behind a link and was left alone")
-            continue
-        attempt(lambda item=link: item.unlink(missing_ok=True), link)
-        if link.parent.name == APP:
-            with suppress(OSError):
-                link.parent.rmdir()
-    if entry and _same_entry(str(entry.get("InstallLocation", ("",))[0]), str(destination)):
+    for mark, what in ((MENU_MARK, "Start menu"), (DESKTOP_MARK, "Desktop")):
+        if mark in marks:
+            attempt(lambda mark=mark: remove_shortcut(mark), f"the {what} shortcut")
+    if _is_registered(entry, destination):
         attempt(lambda: shell.write_entry(None), "the entry in the list of apps")
 
     if running == destination / UNINSTALLER:
         # A running program cannot delete its own file, but it can move it out of the way.
         with suppress(OSError):
             os.replace(running, Path(tempfile.gettempdir()) / f"kuro-veil-{uuid.uuid4().hex}.old")
-    for leftover in [p for p in destination.iterdir() if LEFTOVER.fullmatch(p.name)]:
-        if not is_link(leftover):
-            _discard(leftover)
+    if destination.exists():
+        attempt(sweep, "a working folder of the setup")
     for name in NAMES:
         attempt(lambda path=destination / name: path.unlink(missing_ok=True), destination / name)
     try:
         destination.rmdir()
+    except FileNotFoundError:
+        pass
     except OSError:
         problems.append(f"{destination} was kept, because it is in use or holds other files")
     return problems
-
 
 def _sweep_temporary() -> None:
     for old in Path(tempfile.gettempdir()).glob("kuro-veil-*.old"):
@@ -437,17 +464,24 @@ def _run(options: argparse.Namespace, payload: Path | None, shell: Any) -> int:
     if not options.silent:
         mascot.show(
             sys.stdout,
-            [f"KURO VEIL {__version__}", "Mask secrets before they leave this machine",
-             "For this user only. No administrator rights."],
+            [
+                f"KURO VEIL {__version__}",
+                "Mask secrets before they leave this machine",
+                "For this user only. No administrator rights.",
+            ],
             mascot.supports_color(sys.stdout),
-        )  # fmt: skip
+        )
         print()
         verb = "Remove Kuro Veil from" if removing else "Install Kuro Veil to"
         if not _confirmed(f"{verb} {shown}?"):
             print("  Nothing was changed.")
             return 1
     if removing:
-        problems = uninstall(folder, shell, running)
+        try:
+            problems = uninstall(folder, shell, running)
+        except NotInstalledError as error:
+            print(f"  {error}. Nothing was changed.")
+            return 0
         print("  Kuro Veil was removed.")
         for problem in problems:
             print(f"  Note: {problem}.")

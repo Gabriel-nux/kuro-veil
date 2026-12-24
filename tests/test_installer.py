@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,6 +15,8 @@ import install_kuro_veil as setup
 import pytest
 from conftest import REAL_LOCAL, ROOT
 
+from kuro_veil import guard_setup, private_state
+
 EXPAND, PLAIN = 2, 1
 LONG = ";".join(rf"C:\Tools\number {index}\bin" for index in range(120))
 
@@ -21,7 +24,7 @@ LONG = ";".join(rf"C:\Tools\number {index}\bin" for index in range(120))
 class FakeShell:
     def __init__(self, root, path=(LONG, EXPAND)):
         self.root, self.path, self.entry, self.fail = root, path, None, None
-        self.local_drive = True
+        self.local_drive, self.unreachable = True, ()
         for name in ("local", "desktop", "programs", "profile"):
             (root / name).mkdir()
 
@@ -31,6 +34,10 @@ class FakeShell:
             raise OSError(f"{name} failed")
 
     def folder(self, name):
+        if name in self.unreachable:
+            raise OSError("the network path was not found")
+        if not (self.root / name).is_dir():
+            raise FileNotFoundError(name)
         return self.root / name
 
     def is_local_drive(self, root):
@@ -105,11 +112,15 @@ def test_install_and_uninstall_leave_no_trace(shell, payload):
     assert sorted(p.name for p in folder.iterdir()) == sorted([*setup.FILES, setup.MANIFEST])
     assert shell.path == (f"{LONG};{folder}", EXPAND)
     assert shell.entry["UninstallString"] == (f'"{folder / setup.UNINSTALLER}"', setup.REG_SZ)
-    for link in (shell.root / "desktop" / "Kuro Veil.lnk",
-                 shell.root / "programs" / "Kuro Veil" / "Kuro Veil.lnk"):  # fmt: skip
+    for link in (
+        shell.root / "desktop" / "Kuro Veil.lnk",
+        shell.root / "programs" / "Kuro Veil" / "Kuro Veil.lnk",
+    ):
         assert json.loads(link.read_text()) == [
-            str(folder / setup.EXE), str(folder / setup.ICON), str(shell.root / "profile"),
-        ]  # fmt: skip
+            str(folder / setup.EXE),
+            str(folder / setup.ICON),
+            str(shell.root / "profile"),
+        ]
     assert setup.uninstall(str(folder), shell) == []
     assert snapshot(shell) == before
 
@@ -252,9 +263,20 @@ def test_broken_archives_are_refused(shell, payload):
 
 @pytest.mark.parametrize(
     "tail",
-    [r"\..\Other", r"\a\..\..\b", r"\.", r"\Kuro:stream", r"\Kuro::$DATA", r"\a;b", r"\%TEMP%",
-     r"\name. ", "\\tab\tname", r"\NUL", r"\com1.txt\a"],
-)  # fmt: skip
+    [
+        r"\..\Other",
+        r"\a\..\..\b",
+        r"\.",
+        r"\Kuro:stream",
+        r"\Kuro::$DATA",
+        r"\a;b",
+        r"\%TEMP%",
+        r"\name. ",
+        "\\tab\tname",
+        r"\NUL",
+        r"\com1.txt\a",
+    ],
+)
 def test_unsafe_destinations_are_refused(shell, payload, tail):
     before = snapshot(shell)
     with pytest.raises(setup.SetupError):
@@ -281,8 +303,11 @@ def test_network_drives_are_refused(shell, payload):
 def test_links_are_refused(shell, payload, tmp_path, where):
     outside = tmp_path / "outside"
     outside.mkdir()
-    link = {"itself": target(shell), "parent": tmp_path / "jump",
-            "menu": shell.root / "programs" / setup.APP}[where]  # fmt: skip
+    link = {
+        "itself": target(shell),
+        "parent": tmp_path / "jump",
+        "menu": shell.root / "programs" / setup.APP,
+    }[where]
     subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], check=True)
     folder = link / "Kuro" if where == "parent" else target(shell)
     with pytest.raises(setup.SetupError, match="link"):
@@ -372,6 +397,71 @@ def test_uninstall_checks_first_and_reports_what_fails_later(shell, payload):
     problems = setup.uninstall(str(target(shell)), shell)
     assert problems == ["the entry in the list of apps could not be removed"]
     assert not target(shell).exists()
+
+
+def remove(shell, capsys):
+    """The exit status and the words of a silent uninstall."""
+    options = ["--silent", "--uninstall", "--dir", str(target(shell))]
+    code = setup.main(options, shell)
+    return code, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("missing", [("programs",), ("desktop",), ("programs", "desktop")])
+@pytest.mark.parametrize("halfway", [True, False])
+def test_uninstall_ends_without_the_folders_of_the_shortcuts(
+    shell, payload, capsys, missing, halfway
+):
+    before = shell.path
+    setup.install(payload, str(target(shell)), shell)
+    for name in missing:
+        setup.shutil.rmtree(shell.root / name)
+    if halfway:
+        (target(shell) / setup.EXE).unlink()  # where 0.2.0 used to stop
+    assert remove(shell, capsys) == (0, "  Kuro Veil was removed.\n")
+    assert not target(shell).exists()
+    assert (shell.path, shell.entry) == (before, None)
+    assert not list(shell.root.rglob("*.lnk"))
+    for _ in range(2):
+        code, said = remove(shell, capsys)
+        assert code == 0 and "not installed" in said and "removed" not in said
+
+
+def test_uninstall_says_which_shortcut_it_could_not_reach(shell, payload, capsys):
+    setup.install(payload, str(target(shell)), shell)
+    shell.unreachable = ("programs",)
+    code, said = remove(shell, capsys)
+    assert code == 0 and "Nothing was changed" not in said
+    assert "Note: the Start menu shortcut could not be removed." in said
+    assert not target(shell).exists() and shell.entry is None
+
+
+@pytest.mark.parametrize("step", ["path", "remove entry", "retire", "sweep", "rmdir"])
+def test_uninstall_never_denies_what_it_removed(shell, payload, capsys, monkeypatch, step):
+    setup.install(payload, str(target(shell)), shell)
+    (target(shell) / f".staging-{'0' * 32}").mkdir()
+
+    def fail(*_):
+        raise OSError(step)
+
+    shell.fail = step
+    if step == "retire":
+        monkeypatch.setattr(setup.guard_setup, "retire", fail)
+    elif step == "sweep":
+        monkeypatch.setattr(setup, "_discard", fail)
+    elif step == "rmdir":
+        (target(shell) / "mine.txt").write_text("keep")
+    code, said = remove(shell, capsys)
+    assert not (target(shell) / setup.EXE).exists()
+    assert code == 0 and "Note: " in said and "Nothing was changed" not in said
+
+
+def test_uninstall_clears_the_rest_when_the_folder_was_deleted_by_hand(shell, payload, capsys):
+    before = shell.path
+    setup.install(payload, str(target(shell)), shell)
+    setup.shutil.rmtree(target(shell))
+    assert remove(shell, capsys) == (0, "  Kuro Veil was removed.\n")
+    assert (shell.path, shell.entry) == (before, None)
+    assert not list(shell.root.rglob("*.lnk"))
 
 
 def test_uninstall_keeps_files_it_did_not_create(shell, payload):
@@ -603,11 +693,62 @@ def test_real_shortcut_points_to_the_program(tmp_path):
     )
     done = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-        env={**os.environ, "KURO_LINK": str(link)}, capture_output=True, check=True,
-    )  # fmt: skip
+        env={**os.environ, "KURO_LINK": str(link)},
+        capture_output=True,
+        check=True,
+    )
     found = base64.b64decode(done.stdout).decode().split("|")
     expected = [str(program), "", f"{folder / 'kuro_veil.ico'},0", str(tmp_path)]
     assert [text.casefold() for text in found] == [text.casefold() for text in expected]
+
+
+@pytest.fixture
+def guarded(shell, payload, monkeypatch):
+    """An installed program that was turned on for one user, next to an entry of someone else."""
+    setup.install(payload, str(target(shell)), shell)
+    program = target(shell) / setup.EXE
+    monkeypatch.setattr(guard_setup, "program", lambda: [str(program)])
+    monkeypatch.setattr(guard_setup, "check", lambda command: None)
+    path = guard_setup.settings_path("user")
+    path.write_bytes(b'{"theme": "m"}\n')
+    guard_setup.turn_on(path)
+    assert setup.EXE in path.read_text("utf-8")
+    return path
+
+
+def test_uninstall_turns_the_guard_off(shell, guarded):
+    assert setup.uninstall(str(target(shell)), shell) == []
+    assert guarded.read_bytes() == b'{"theme": "m"}\n'
+    assert not list(private_state.folder().glob("guard-*"))
+
+
+def test_uninstall_reports_a_guard_it_cannot_turn_off(shell, guarded):
+    guarded.write_text("{")
+    [problem] = setup.uninstall(str(target(shell)), shell)
+    assert str(guarded) in problem and guarded.read_text() == "{"
+    assert not target(shell).exists()
+
+
+def test_a_refused_uninstall_leaves_the_guard_on(shell, guarded, monkeypatch):
+    before = guarded.read_bytes()
+
+    def refuse(path, missing_ok=False):
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", refuse)
+        with pytest.raises(setup.SetupError, match="is open"):
+            setup.uninstall(str(target(shell)), shell)
+    assert guarded.read_bytes() == before
+
+
+def test_uninstall_keeps_private_maps_and_says_so(shell, payload):
+    setup.install(payload, str(target(shell)), shell)
+    private_state.ensure()
+    vault = private_state.vault("work")
+    vault.write_text("{}")
+    [note] = setup.uninstall(str(target(shell)), shell)
+    assert str(private_state.folder()) in note and vault.exists()
 
 
 def test_real_folders_are_found():
@@ -618,6 +759,20 @@ def test_real_folders_are_found():
     assert shell.folder("programs").name == "Programs"
     assert shell.is_local_drive(os.environ["SYSTEMDRIVE"] + "\\")
     assert not shell.is_local_drive("\\\\localhost\\nothing\\")
+
+
+def test_a_missing_known_folder_is_a_missing_file(tmp_path):
+    # Windows expands these folders from USERPROFILE, so another process can have an empty profile.
+    code = (
+        "import windows_shell\n"
+        "try:\n"
+        "    windows_shell.Shell().folder('programs')\n"
+        "except FileNotFoundError:\n"
+        "    print('missing')\n"
+    )
+    environ = {**os.environ, "USERPROFILE": str(tmp_path), "PYTHONPATH": str(ROOT / "installer")}
+    done = subprocess.run([sys.executable, "-c", code], env=environ, capture_output=True, text=True)
+    assert (done.stdout, done.stderr) == ("missing\n", "")
 
 
 def test_installer_sources_take_no_shortcuts():
