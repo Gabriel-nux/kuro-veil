@@ -78,13 +78,17 @@ Write-Output ('{0,-14} {1}  {2} files' -f 'line endings', $(if ($crlf) { 'FAIL' 
 if ($crlf) { $failed += 'line endings'; $crlf }
 
 # Optional private word list, one per line, that must never reach the repository.
+. (Join-Path $PSScriptRoot 'hygiene.ps1')
 $words = Join-Path $root 'hygiene.local.txt'
+$names = Join-Path $root 'hygiene.imposed.local.txt'
 if (Test-Path $words) {
     $terms = @(Get-Content $words | Where-Object { $_.Trim() })
-    $hits = @($files | Where-Object { Test-Path -LiteralPath $_ } | Select-String -LiteralPath { $_ } -SimpleMatch -Pattern $terms)
-    $hits += @(git log --all --format='%an %ae %cn %ce %B' | Select-String -SimpleMatch -Pattern $terms)
-    Write-Output ('{0,-14} {1}' -f 'hygiene', $(if ($hits) { 'FAIL' } else { 'ok  ' }))
-    if ($hits) { $failed += 'hygiene'; $hits | ForEach-Object { "$($_.Path):$($_.LineNumber)" } }
+    $imposed = @(if (Test-Path $names) { Get-Content $names -Encoding UTF8 | Where-Object { $_.Trim() } })
+    $hits = @(Find-PrivateWord $files $terms $imposed)
+    $log = @(git log --all --format='%an %ae %cn %ce %B')
+    $hits += @($log | Select-String -SimpleMatch -Pattern $terms | ForEach-Object { "history:$($_.LineNumber)" })
+    Write-Output ('{0,-14} {1}  {2} imposed names' -f 'hygiene', $(if ($hits) { 'FAIL' } else { 'ok  ' }), $imposed.Count)
+    if ($hits) { $failed += 'hygiene'; $hits }
 }
 
 Write-Output "accepted: $accepted (Pillow, tools only)"
