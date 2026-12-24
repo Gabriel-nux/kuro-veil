@@ -6,12 +6,15 @@ from pathlib import Path
 import kuro_veil
 
 PACKAGE = Path(kuro_veil.__file__).parent
-MODULES = {path.name: ast.parse(path.read_text("utf-8")) for path in PACKAGE.glob("*.py")}
+MODULES = {
+    path.relative_to(PACKAGE).as_posix(): ast.parse(path.read_text("utf-8"))
+    for path in PACKAGE.rglob("*.py")
+}
 
 # An allowlist, so a new networking module fails here even if nobody thought of naming it.
 ALLOWED_IMPORTS = {
     "__future__", "argparse", "atexit", "bisect", "codecs", "collections", "contextlib", "ctypes",
-    "dataclasses", "datetime", "ipaddress", "itertools", "json", "math", "msvcrt", "os",
+    "dataclasses", "datetime", "io", "ipaddress", "itertools", "json", "math", "msvcrt", "os",
     "pathlib", "re", "secrets", "shutil", "signal", "sre_constants", "sre_parse", "stat",
     "subprocess", "sys", "time", "typing", "yaml",
 }  # fmt: skip

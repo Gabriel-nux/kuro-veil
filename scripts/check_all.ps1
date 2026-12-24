@@ -67,7 +67,7 @@ finally {
 }
 
 $files = @(git ls-files --cached --others --exclude-standard)
-$crlf = @($files | Where-Object { (Test-Path $_) -and [IO.File]::ReadAllText((Join-Path $root $_)).Contains("`r") })
+$crlf = @($files | Where-Object { (Test-Path -LiteralPath $_) -and [IO.File]::ReadAllText((Join-Path $root $_)).Contains("`r") })
 Write-Output ('{0,-14} {1}  {2} files' -f 'line endings', $(if ($crlf) { 'FAIL' } else { 'ok  ' }), $files.Count)
 if ($crlf) { $failed += 'line endings'; $crlf }
 
@@ -75,14 +75,15 @@ if ($crlf) { $failed += 'line endings'; $crlf }
 $words = Join-Path $root 'hygiene.local.txt'
 if (Test-Path $words) {
     $terms = @(Get-Content $words | Where-Object { $_.Trim() })
-    $hits = @($files | Where-Object { Test-Path $_ } | Select-String -Path { $_ } -SimpleMatch -Pattern $terms)
+    $hits = @($files | Where-Object { Test-Path -LiteralPath $_ } | Select-String -LiteralPath { $_ } -SimpleMatch -Pattern $terms)
     $hits += @(git log --all --format='%an %ae %cn %ce %B' | Select-String -SimpleMatch -Pattern $terms)
     Write-Output ('{0,-14} {1}' -f 'hygiene', $(if ($hits) { 'FAIL' } else { 'ok  ' }))
     if ($hits) { $failed += 'hygiene'; $hits | ForEach-Object { "$($_.Path):$($_.LineNumber)" } }
 }
 
 Write-Output "accepted: $accepted (Pillow, tools only)"
-if ($missing) { Write-Output "not installed: $($missing -join ', ')" }
 Pop-Location
+if ($failed -and $missing) { Write-Output "not installed: $($missing -join ', ')" }
 if ($failed) { Write-Output "FAILED: $($failed -join ', ')"; exit 1 }
+if ($missing) { Write-Output "Passed, but incomplete. Not installed: $($missing -join ', ')"; exit 0 }
 Write-Output 'All checks passed.'

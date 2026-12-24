@@ -119,7 +119,8 @@ def test_private_file_is_only_open_to_its_owner(tmp_path):
         ).stdout
         entries = [line for line in listing.splitlines() if ":(" in line]
         assert len(entries) == 1
-        assert os.environ["USERNAME"].lower() in entries[0].lower()
+        trustee = entries[0].replace(str(path), "").split(":(")[0].strip()
+        assert trustee.lower().endswith("\\" + os.environ["USERNAME"].lower())
         assert "(I)" not in entries[0]
     else:
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
