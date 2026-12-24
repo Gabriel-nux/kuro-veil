@@ -16,7 +16,7 @@ the answer returns. It never opens a network connection.
  @.@x....^8^@|
  @Z!8@;.8@8^@|        --
 :\\@;:^!.++eO|      /-@@
-   @!;o@:^+:@\     /@:/-   kuro-veil 0.1.0
+   @!;o@:^+:@\     /@:/-   kuro-veil 0.1.1
    @|^:..i^:e@\    |.#     masked: 3 CPF | 2 API_KEY | 1 EMAIL
    @|.!nx^.o:c@\   @.@     100% offline
    @!...::^+.:O@\  \O.@
@@ -138,7 +138,7 @@ See [`tests/test_offline.py`](tests/test_offline.py).
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/Gabriel-nux/kuro-veil
-    rev: v0.1.0
+    rev: v0.1.1
     hooks:
       - id: kuro-veil
 ```
