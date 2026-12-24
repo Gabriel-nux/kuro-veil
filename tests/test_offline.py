@@ -15,8 +15,8 @@ MODULES = {
 ALLOWED_IMPORTS = {
     "__future__", "argparse", "atexit", "bisect", "codecs", "collections", "contextlib", "ctypes",
     "dataclasses", "datetime", "io", "ipaddress", "itertools", "json", "math", "msvcrt", "os",
-    "pathlib", "re", "secrets", "shutil", "signal", "sre_constants", "sre_parse", "stat",
-    "subprocess", "sys", "time", "typing", "yaml",
+    "pathlib", "re", "secrets", "select", "shutil", "signal", "sre_constants", "sre_parse", "stat",
+    "subprocess", "sys", "termios", "threading", "time", "tty", "typing", "unicodedata", "yaml",
 }  # fmt: skip
 FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__"}
 
