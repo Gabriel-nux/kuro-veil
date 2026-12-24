@@ -120,8 +120,11 @@ def test_full_and_compact_layouts():
 
 
 def test_wide_windows_get_the_larger_cat():
-    for size, preset in (((96, 28), mascot.HEADER), ((95, 28), mascot.COMPACT),
-                         ((96, 27), mascot.COMPACT)):  # fmt: skip
+    for size, preset in (
+        ((96, 28), mascot.HEADER),
+        ((95, 28), mascot.COMPACT),
+        ((96, 27), mascot.COMPACT),
+    ):
         session = Session(cols=size[0], lines=size[1])
         session.console.draw(session.console.home())
         shown = session.screen().split("\n")
@@ -137,8 +140,12 @@ def test_every_character_exists_in_consolas():
     session = Session(cols=120, lines=50, color=False, animate=True)
     console, seen = session.console, set()
     console.log("CLIP", "1 CPF")
-    pages = [console.home, console._compact, lambda: console._page("T", console._matrix(), "[q]"),
-             lambda: console._page("T", console._portrait(5), "[q]")]  # fmt: skip
+    pages = [
+        console.home,
+        console._compact,
+        lambda: console._page("T", console._matrix(), "[q]"),
+        lambda: console._page("T", console._portrait(5), "[q]"),
+    ]
     for step in range(60):
         session.now = step * tui.TICK
         for page in pages:
@@ -159,8 +166,12 @@ def missing_glyphs(face, characters):
     gdi.CreateCompatibleDC.restype = gdi.CreateFontW.restype = wintypes.HANDLE
     gdi.SelectObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
     gdi.GetGlyphIndicesW.argtypes = (
-        wintypes.HANDLE, wintypes.LPCWSTR, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
-    )  # fmt: skip
+        wintypes.HANDLE,
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    )
     gdi.DeleteDC.argtypes = gdi.DeleteObject.argtypes = (wintypes.HANDLE,)
     device = gdi.CreateCompatibleDC(None)
     font = gdi.CreateFontW(16, *[0] * 12, face)

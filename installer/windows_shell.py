@@ -57,9 +57,14 @@ _GUID_P = ctypes.POINTER(_Guid)
 _VOID_PP = ctypes.POINTER(ctypes.c_void_p)
 _user32.SendMessageTimeoutW.restype = wintypes.LPARAM
 _user32.SendMessageTimeoutW.argtypes = (
-    wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPCWSTR, wintypes.UINT,
-    wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
-)  # fmt: skip
+    wintypes.HWND,
+    wintypes.UINT,
+    wintypes.WPARAM,
+    wintypes.LPCWSTR,
+    wintypes.UINT,
+    wintypes.UINT,
+    ctypes.POINTER(ctypes.c_size_t),
+)
 _kernel32.CreateMutexW.restype = wintypes.HANDLE
 _kernel32.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
 _kernel32.GetDriveTypeW.argtypes = (wintypes.LPCWSTR,)
@@ -72,8 +77,12 @@ _ole32.CoTaskMemFree.restype = None
 _ole32.CoInitializeEx.argtypes = (ctypes.c_void_p, wintypes.DWORD)
 _ole32.CoCreateInstance.restype = ctypes.HRESULT
 _ole32.CoCreateInstance.argtypes = (
-    _GUID_P, ctypes.c_void_p, wintypes.DWORD, _GUID_P, _VOID_PP,
-)  # fmt: skip
+    _GUID_P,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    _GUID_P,
+    _VOID_PP,
+)
 
 
 def _call(item: ctypes.c_void_p, position: int, *arguments: tuple[object, object]) -> None:
@@ -116,9 +125,14 @@ class Shell:
                 winreg.SetValueEx(key, "Path", 0, kind, value)
         answer = ctypes.c_size_t()
         _user32.SendMessageTimeoutW(
-            _HWND_BROADCAST, _WM_SETTINGCHANGE, 0, ENVIRONMENT, _SMTO_ABORTIFHUNG, 2000,
+            _HWND_BROADCAST,
+            _WM_SETTINGCHANGE,
+            0,
+            ENVIRONMENT,
+            _SMTO_ABORTIFHUNG,
+            2000,
             ctypes.byref(answer),
-        )  # fmt: skip
+        )
 
     def read_entry(self) -> dict[str, tuple[Any, int]] | None:
         """Every value of the entry in the list of apps, with its registry type."""
@@ -150,18 +164,23 @@ class Shell:
         text = wintypes.LPCWSTR
         try:
             _ole32.CoCreateInstance(
-                ctypes.byref(_Guid.parse(_CLSID_SHELL_LINK)), None, _CLSCTX_INPROC_SERVER,
-                ctypes.byref(_Guid.parse(_IID_SHELL_LINK_W)), ctypes.byref(item),
-            )  # fmt: skip
+                ctypes.byref(_Guid.parse(_CLSID_SHELL_LINK)),
+                None,
+                _CLSCTX_INPROC_SERVER,
+                ctypes.byref(_Guid.parse(_IID_SHELL_LINK_W)),
+                ctypes.byref(item),
+            )
             _call(item, _SET_PATH, (text, str(target)))
             _call(item, _SET_WORKING_DIRECTORY, (text, str(folder)))
             _call(item, _SET_ICON_LOCATION, (text, str(icon)), (ctypes.c_int, 0))
             _call(item, _SET_DESCRIPTION, (text, "Mask PII and secrets, 100% offline"))
             wanted = _Guid.parse(_IID_PERSIST_FILE)
             _call(
-                item, _QUERY_INTERFACE, (_GUID_P, ctypes.byref(wanted)),
+                item,
+                _QUERY_INTERFACE,
+                (_GUID_P, ctypes.byref(wanted)),
                 (_VOID_PP, ctypes.byref(file)),
-            )  # fmt: skip
+            )
             _call(file, _SAVE, (text, str(link)), (wintypes.BOOL, True))
         finally:
             for held in (file, item):

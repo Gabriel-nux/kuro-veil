@@ -30,9 +30,24 @@ SUMS = "SHA256SUMS.txt"
 ICON = HERE / "assets" / setup.ICON
 # None of these is used. Leaving the network modules out also keeps the promise of the package.
 EXCLUDED = (
-    "_socket", "socket", "_hashlib", "_ssl", "ssl", "http", "urllib.request", "ftplib", "smtplib",
-    "asyncio", "multiprocessing", "tkinter", "unittest", "pydoc", "sqlite3", "numpy", "PIL",
-)  # fmt: skip
+    "_socket",
+    "socket",
+    "_hashlib",
+    "_ssl",
+    "ssl",
+    "http",
+    "urllib.request",
+    "ftplib",
+    "smtplib",
+    "asyncio",
+    "multiprocessing",
+    "tkinter",
+    "unittest",
+    "pydoc",
+    "sqlite3",
+    "numpy",
+    "PIL",
+)
 
 
 def source_date() -> str:
@@ -46,12 +61,33 @@ def source_date() -> str:
 
 def pack(script: Path, name: str, work: Path, output: Path, *options: str) -> Path:
     command = [
-        sys.executable, "-m", "PyInstaller", str(script), "--name", Path(name).stem,
-        "--onefile", "--console", "--noupx", "--noconfirm", "--log-level", "WARN",
-        "--icon", str(ICON), "--paths", str(ROOT / "src"), "--paths", str(HERE),
-        "--distpath", str(output), "--workpath", str(work / "work"), "--specpath", str(work),
-        *(f"--exclude-module={module}" for module in EXCLUDED), *options,
-    ]  # fmt: skip
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        str(script),
+        "--name",
+        Path(name).stem,
+        "--onefile",
+        "--console",
+        "--noupx",
+        "--noconfirm",
+        "--log-level",
+        "WARN",
+        "--icon",
+        str(ICON),
+        "--paths",
+        str(ROOT / "src"),
+        "--paths",
+        str(HERE),
+        "--distpath",
+        str(output),
+        "--workpath",
+        str(work / "work"),
+        "--specpath",
+        str(work),
+        *(f"--exclude-module={module}" for module in EXCLUDED),
+        *options,
+    ]
     environ = {
         **os.environ,
         "PYTHONHASHSEED": "0",
@@ -109,9 +145,13 @@ def main() -> int:
             for name in (*setup.FILES, setup.MANIFEST):
                 archive.writestr(zipfile.ZipInfo(name), (payload / name).read_bytes())
         built = pack(
-            HERE / "install_kuro_veil.py", SETUP, work, work / "out",
-            "--add-data", f"{bundle}{os.pathsep}.",
-        )  # fmt: skip
+            HERE / "install_kuro_veil.py",
+            SETUP,
+            work,
+            work / "out",
+            "--add-data",
+            f"{bundle}{os.pathsep}.",
+        )
         shutil.copyfile(payload / setup.EXE, dist / setup.EXE)
         shutil.copyfile(built, dist / SETUP)
     lines = [f"{setup.digest(dist / name)}  {name}\n" for name in (setup.EXE, SETUP)]
