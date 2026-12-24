@@ -84,6 +84,47 @@ def _is_compact_timestamp(digits: str) -> bool:
     return True
 
 
+def is_cnh(raw: str) -> bool:
+    digits = [int(c) for c in raw if c in "0123456789"]
+    if len(digits) != 11 or len(set(digits)) == 1:
+        return False
+    first = sum(v * w for v, w in zip(digits, range(9, 0, -1), strict=False)) % 11
+    second = sum(v * w for v, w in zip(digits, range(1, 10), strict=False)) % 11
+    # When the first digit overflows, issuers differ on taking 2 from the second. Both are accepted.
+    seconds = {second, (second - 2) % 11} if first == 10 else {second}
+    return digits[9] == first % 10 and digits[10] in {value % 10 for value in seconds}
+
+
+_BR_AREA = re.compile(r"1[1-9]|2[12478]|3[1-578]|4[1-9]|5[1345]|6[1-9]|7[134579]|8[1-9]|9[1-9]")
+# Country codes of two digits. Any other start is a code of three, but for 1 and 7.
+_COUNTRY_PAIR = re.compile(r"2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]")
+
+
+def is_br_phone(digits: str) -> bool:
+    """Area code in use, then nine digits from 9 or eight from 2 to 5. Accepts 55 and 0 in front."""
+    if len(digits) in (12, 13) and digits.startswith("55"):
+        digits = digits[2:]
+    elif len(digits) in (11, 12) and digits.startswith("0"):
+        digits = digits[1:]
+    local = digits[2:]
+    if not _BR_AREA.match(digits) or not local or _is_uniform(local):
+        return False
+    return (len(local) == 9 and local[0] == "9") or (len(local) == 8 and local[0] in "2345")
+
+
+def is_international_phone(digits: str) -> bool:
+    if digits.startswith("1"):
+        return len(digits) == 11 and digits[1] in "23456789" and digits[4] in "23456789"
+    if digits.startswith("7"):
+        return len(digits) == 11
+    if digits.startswith("55"):
+        return is_br_phone(digits)
+    if _COUNTRY_PAIR.match(digits):
+        # "+202612231430" is a line added to a log far more often than a number in Egypt.
+        return 10 <= len(digits) <= 13 and not re.match(r"20[0-9]{2}(?:0[1-9]|1[0-2])", digits)
+    return digits[0] in "23456789" and 10 <= len(digits) <= 13
+
+
 def is_public_or_private_ip(raw: str) -> bool:
     try:
         address = ipaddress.ip_address(raw)
@@ -92,3 +133,11 @@ def is_public_or_private_ip(raw: str) -> bool:
     if address.is_loopback or address.is_unspecified:
         return False
     return raw != "255.255.255.255"
+
+
+_SPECIAL_IPV4 = re.compile(r"127\.|(?:0|255)(?:\.(?:0|255)){3}\Z")
+
+
+def is_public_or_private_ipv4(raw: str) -> bool:
+    """For four octets already known to be valid. Loopback, 0.0.0.0, and broadcast stay."""
+    return not _SPECIAL_IPV4.match(raw) or (raw[:3] != "127" and len(set(raw.split("."))) > 1)

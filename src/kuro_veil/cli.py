@@ -18,6 +18,7 @@ from .config import CONFIG_NAME, MAX_CONFIG_BYTES, Config, parse_config
 from .errors import KuroVeilError
 from .io_safety import BinaryInputError, Document
 from .sanitizer import Sanitizer, dump_mapping, load_mapping, restore
+from .strict_pii import STRICT
 
 EXIT_OK, EXIT_FOUND, EXIT_ERROR, EXIT_INTERRUPTED = 0, 1, 2, 130
 
@@ -131,6 +132,11 @@ def _sanitize_parser() -> argparse.ArgumentParser:
     parser.add_argument("--map", type=Path, metavar="FILE", help="save originals for restore")
     parser.add_argument("--force", action="store_true", help="overwrite an existing --map file")
     parser.add_argument("--check", action="store_true", help="report only; exit 1 on any finding")
+    parser.add_argument(
+        "--strict-pii",
+        action="store_true",
+        help="also mask phones, Pix keys, RG, CNH, CEP, addresses, and names, found by context",
+    )
     parser.add_argument("--stats", action="store_true", help="always print the counts on stderr")
     parser.add_argument("--animate", action="store_true", help="animate the mascot when done")
     parser.add_argument("--config", type=Path, metavar="FILE", help=f"default: ./{CONFIG_NAME}")
@@ -277,6 +283,10 @@ def load_config(options: argparse.Namespace) -> Config:
     if config.allow:
         _warn(f"warning: {path.name} lets {len(config.allow)} allowed value(s) through")
     return config
+
+
+def new_sanitizer(options: argparse.Namespace, config: Config) -> Sanitizer:
+    return Sanitizer((*config.detectors, *(STRICT if options.strict_pii else ())), config.allow)
 
 
 def validate(options: argparse.Namespace) -> None:
@@ -446,7 +456,7 @@ def _run_sanitize(arguments: Sequence[str]) -> int:
     options = _sanitize_parser().parse_args(arguments)
     validate(options)
     config = load_config(options)
-    sanitizer = Sanitizer(config.detectors, config.allow)
+    sanitizer = new_sanitizer(options, config)
     if options.check:
         return _check(options, sanitizer)
     # Outputs are written last: a failure anywhere before leaves nothing half sanitized.

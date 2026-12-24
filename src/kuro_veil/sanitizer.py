@@ -4,9 +4,9 @@ import json
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from typing import NamedTuple
 
-from .detectors import BUILTIN, Detector
+from .detectors import BUILTIN, Detector, Text
 from .errors import KuroVeilError
 
 MAP_VERSION = 1
@@ -14,8 +14,7 @@ _TOKEN = re.compile(r"\[[A-Z][A-Z0-9_]{0,48}\]")
 _PLACEHOLDER = re.compile(r"\[[A-Z][A-Z0-9_]{0,31}_[0-9]{1,12}\]")
 
 
-@dataclass(frozen=True)
-class Span:
+class Span(NamedTuple):
     start: int
     end: int
     label: str
@@ -24,18 +23,27 @@ class Span:
 
 def merge_spans(spans: Iterable[Span]) -> list[Span]:
     """Collapse overlapping spans into their union, labelled after the longest one."""
+    return _merge([(start, -end, rank, label) for start, end, label, rank in spans])
+
+
+def _merge(found: list[tuple[int, int, int, str]]) -> list[Span]:
+    """The same, for tuples that sort by start, then by length, then by rank."""
+    found.sort()
     merged: list[Span] = []
-    leader: Span | None = None
-    for span in sorted(spans, key=lambda s: (s.start, -s.end, s.rank)):
+    first = reached = -1
+    leader = (0, 0)
+    for start, back, rank, label in found:
         # Keeping only a winner would leave the loser's tail in clear text.
-        if merged and leader and span.start < merged[-1].end:
-            if (span.start - span.end, span.rank) < (leader.start - leader.end, leader.rank):
-                leader = span
-            last = merged[-1]
-            merged[-1] = Span(last.start, max(last.end, span.end), leader.label, leader.rank)
+        if start < reached:
+            if (start + back, rank) < leader:
+                leader = start + back, rank
+            else:
+                rank, label = leader[1], merged[-1].label
+            reached = max(reached, -back)
+            merged[-1] = Span(first, reached, label, rank)
         else:
-            merged.append(span)
-            leader = span
+            first, reached, leader = start, -back, (start + back, rank)
+            merged.append(Span(start, reached, label, rank))
     return merged
 
 
@@ -53,13 +61,15 @@ class Sanitizer:
         return dict(self._originals)
 
     def scan(self, text: str) -> list[Span]:
-        spans = [
-            Span(start, end, detector.label, rank)
-            for rank, detector in enumerate(self._detectors)
-            for start, end in detector.find(text)
-            if end > start and text[start:end] not in self._allow
-        ]
-        return merge_spans(spans)
+        text, allow = Text(text), self._allow
+        return _merge(
+            [
+                (start, -end, rank, detector.label)
+                for rank, detector in enumerate(self._detectors)
+                for start, end in detector.find(text)
+                if end > start and not (allow and text[start:end] in allow)
+            ]
+        )
 
     def reserve(self, text: str) -> None:
         """Keep placeholders already present in the input from being issued again."""

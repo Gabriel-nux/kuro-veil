@@ -10,7 +10,7 @@ if (-not (Test-Path $python)) { $python = 'python' }
 $accepted = 'CVE-2026-137940'
 
 $checks = [ordered]@{
-    'pytest (50ms)' = @($python, '-m', 'pytest', '-ra', 'tests/test_linearity.py::test_builtin_patterns_stay_linear')
+    'pytest (50ms)' = @($python, '-m', 'pytest', '-ra', 'tests/test_linearity.py::test_builtin_patterns_stay_linear', 'tests/test_linearity.py::test_strict_patterns_stay_linear', 'tests/test_linearity.py::test_whole_engine_stays_within_its_budget')
     'pytest (cli)'  = @($python, '-m', 'pytest', '-ra', 'tests/test_cli.py', 'tests/test_offline.py', 'tests/test_clipboard.py')
     'pytest (O(n))' = @($python, '-m', 'pytest', '-ra', 'tests/test_linearity.py::test_time_grows_with_size_not_its_square')
     'pytest (bake)' = @($python, '-m', 'pytest', '-ra', 'tests/test_bake.py', 'tests/test_installer.py')

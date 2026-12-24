@@ -4,9 +4,14 @@ import time
 import pytest
 
 from kuro_veil.detectors import BUILTIN
+from kuro_veil.sanitizer import Sanitizer
+from kuro_veil.strict_pii import STRICT
 
 SIZE = 50_000
 BUDGET_MS = float(os.environ.get("KURO_VEIL_LATENCY_BUDGET_MS", "50"))
+# All the detectors together: a 95th percentile of 40 ms on a developer machine. The fastest run,
+# which is what the tests compare, leaves out what other programs add.
+ENGINE_BUDGET_MS = 0.8 * BUDGET_MS
 ADVERSARIAL = {
     "digits": "1" * SIZE,
     "spaced digits": "1 " * (SIZE // 2),
@@ -75,7 +80,51 @@ ADVERSARIAL = {
     "quoted user flags": "-u a:'b" * (SIZE // 7),
     "escaped slashes": "bearer " + "\\/" * (SIZE // 2),
     "switched off": "authorization=none " * (SIZE // 19),
+    "glued jwt heads": "\u00e9eyJhbGc" * (SIZE // 8),
+    "glued user flags": "-u=" * (SIZE // 3 + 1),
+    "glued long user flags": "--user=" * (SIZE // 7),
+    "user flags to a colon": "-u=" * (SIZE // 3) + ":a",
+    "empty values": "\nPWD=" * (SIZE // 5),
+    "empty connection strings": "::;PWD=" * (SIZE // 7),
+    "unindented values": "=4-\nPWD" * (SIZE // 7 + 1),
+    "empty blocks": "PWD=>-\n" * (SIZE // 7 + 1),
+    "encoded assignments": "password%3D" * (SIZE // 11),
+    "encoded keys": "key%3dkey%3d" * (SIZE // 12),
+    "scopes": "::rg" * (SIZE // 4),
+    "glued addresses": "1::\u0660" * (SIZE // 4),
+    "digits across blanks": "09\xa030" * (SIZE // 5),
 }
+STRICT_ADVERSARIAL = {
+    "pix fields": "pix chave " * (SIZE // 10),
+    "pix gaps": 'pix: "' * (SIZE // 6),
+    "pix halves": "pix 3f2b8c1e-9d4a-4c7b-" * (SIZE // 23),
+    "phone fields": "telefone: 1 " * (SIZE // 12),
+    "phone digits": "tel " + "1 " * (SIZE // 2),
+    "plus signs": "+1" * (SIZE // 2),
+    "plus digits": "+1 1 1 1 1 1 1 1 1 " * (SIZE // 19),
+    "area codes": "(11) 9" * (SIZE // 6),
+    "mobiles": "11 91234-567 " * (SIZE // 13),
+    "rg fields": "RG: 12.345." * (SIZE // 11),
+    "cnh fields": "cnh 1234567890 " * (SIZE // 15),
+    "cep fields": "cep: 01310-" * (SIZE // 11),
+    "streets": "Rua " * (SIZE // 4),
+    "street words": "Rua a b c d e f " * (SIZE // 16),
+    "street units": "Rua A 1, apto 1, bloco 2" * (SIZE // 24),
+    "addresses": "logradouro: " * (SIZE // 12),
+    "one address": "logradouro: " + "a" * SIZE,
+    "name fields": "nome completo: " * (SIZE // 15),
+    "name words": "titular: " + "Aa " * (SIZE // 3),
+    "names": "titular Ana de " * (SIZE // 15),
+    "hyphenated name": "titular: " + "A-" * (SIZE // 2),
+}
+
+# Most detectors give up at once when their hint is missing. With all of the hints, none does.
+HINTS = (
+    "' @ %40 %3D :// eyJ AKIA ASIA ghp_ github_pat_ ghs_ sk- sk_live_ AIza xox glpat- npm_ pypi- "
+    "hf_ SG. -u --user key value name=x password authorization bearer identified by </ ::: 1.1.1.1 "
+    "12345678901234 1234 5678 /0001-81 +1 (11) 91234-5678 pix tel rg cnh cep rua endere nome "
+    "\u00e9\n"
+)
 
 
 @pytest.mark.parametrize("name", ADVERSARIAL)
@@ -107,6 +156,40 @@ def test_time_grows_with_size_not_its_square(name):
                 break
         else:
             pytest.fail(f"{detector.label} #{index}: {before:.3f}s -> {after:.3f}s")
+
+
+@pytest.mark.parametrize("name", [*ADVERSARIAL, *STRICT_ADVERSARIAL])
+def test_strict_patterns_stay_linear(name):
+    text = {**ADVERSARIAL, **STRICT_ADVERSARIAL}[name]
+    assert len(text) >= SIZE * 0.97
+    for index, detector in enumerate(STRICT):
+        assert _best(detector.find, text, BUDGET_MS) < BUDGET_MS, f"{detector.label} #{index}"
+        after = _best(detector.find, text * 4, 10)
+        if after > 10:
+            assert after < 9 * _best(detector.find, text, 0), f"{detector.label} #{index}"
+
+
+@pytest.mark.parametrize("hints", ["", HINTS], ids=["plain", "hinted"])
+@pytest.mark.parametrize("mode", ["default", "strict"])
+@pytest.mark.parametrize("name", [*ADVERSARIAL, *STRICT_ADVERSARIAL])
+def test_whole_engine_stays_within_its_budget(mode, name, hints):
+    engine = Sanitizer(BUILTIN if mode == "default" else (*BUILTIN, *STRICT))
+    text = (hints + {**ADVERSARIAL, **STRICT_ADVERSARIAL}[name])[:SIZE]
+    best = _best(engine.scan, text, ENGINE_BUDGET_MS)
+    assert best < ENGINE_BUDGET_MS, f"{best:.1f} ms"
+
+
+def _best(find, text, enough):
+    """The fastest of ten runs in ms, or the first one under what is enough."""
+    best = float("inf")
+    for _ in range(10):
+        start = time.perf_counter()
+        for _ in find(text):
+            pass
+        best = min(best, 1000 * (time.perf_counter() - start))
+        if best < enough:
+            break
+    return best
 
 
 def _elapsed(detector, text):

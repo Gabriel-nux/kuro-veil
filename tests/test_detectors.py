@@ -1,9 +1,11 @@
 import json
+import re
+import sys
 
 import pytest
 import samples as s
 
-from kuro_veil.detectors import is_sensitive_key
+from kuro_veil.detectors import fold, is_sensitive_key
 from kuro_veil.sanitizer import Sanitizer
 
 
@@ -261,3 +263,36 @@ def test_short_private_key_fragment_is_hidden(tail):
     assert clean(f"{head}\n{tail}...") == "[PRIVATE_KEY_1]..."
     assert clean(f"{head}\n{tail} [truncated]") == "[PRIVATE_KEY_1] [truncated]"
     assert clean(f"{head}\n{s.ALNUM}\n{tail}\nnext line") == "[PRIVATE_KEY_1]\nnext line"
+
+
+def test_folding_keeps_offsets_and_agrees_with_ignorecase():
+    letter = re.compile("[a-z]", re.IGNORECASE)
+    for code in range(sys.maxunicode + 1):
+        char = chr(code)
+        folded = fold(char)
+        assert len(folded) == 1, hex(code)
+        assert ("a" <= folded <= "z") == bool(letter.fullmatch(char)), hex(code)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("next=password%3Dhunter2xyz", "next=password%3D[SECRET_1]"),
+        ("token%3Dabc123xyz", "token%3D[SECRET_1]"),
+        ("password%3D%3Dhunter2xyz", "password%3D[SECRET_1]"),
+        ("1: 2001:db8::7334", "1: [IP_1]"),
+        ("1:2001:db8::7334::", "1:2001:db8::7334::"),
+        ("std::sort ::rg fdab::a", "std::sort ::rg [IP_1]"),
+        ("node:fe80::1:2 //[ab::cd]", "node:[IP_1] //[[IP_2]]"),
+    ],
+)
+def test_keys_and_addresses_next_to_other_tokens(text, expected):
+    assert clean(text) == expected
+
+
+def test_many_starts_before_one_token_do_not_hide_it():
+    heads = "\u00e9eyJhbGc" * 50
+    assert clean(f"{heads} {s.JWT} {heads}") == f"{heads} [JWT_1] {heads}"
+    assert clean(f"{heads}.eyJabc.xyz") != f"{heads}.eyJabc.xyz"
+    assert clean("-u=" * 50 + "a:hunter2xyz") == "-u=[SECRET_1]"
+    assert clean("curl -u admin -u root:hunter2xyz") == "curl -u admin -u [SECRET_1]"
