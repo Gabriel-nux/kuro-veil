@@ -27,6 +27,7 @@ $checks = [ordered]@{
 $missing = @()
 if (Test-Path (Join-Path $root 'dist\SHA256SUMS.txt')) {
     $checks['pytest (exe)'] = @($python, '-m', 'pytest', '-ra', 'tests/check_artifacts.py')
+    $checks['pytest (setup)'] = @($python, '-m', 'pytest', '-ra', 'tests/check_setup.py')
 }
 else { $missing += 'executables (installer/build_windows.py)' }
 

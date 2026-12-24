@@ -26,7 +26,8 @@ def run(*args, data=b"", cwd=None, **env):
         input=data,
         capture_output=True,
         cwd=cwd,
-        env={**os.environ, **env},
+        # Windows words some errors in the language of the user, so the encoding has to be known.
+        env={**os.environ, "PYTHONIOENCODING": "utf-8", **env},
     )
 
 
@@ -407,11 +408,12 @@ def test_version_and_help():
 
 
 def test_mascot_without_a_terminal_prints_one_plain_frame():
-    done = run("mascot", PYTHONIOENCODING="utf-8")
+    done = run("mascot")
     assert (done.returncode, done.stdout) == (0, b"")
-    assert len(done.stderr.splitlines()) == mascot.HEADER.rows
+    assert len(done.stderr.splitlines()) == mascot.COMPACT.rows
     assert b"\x1b" not in done.stderr
-    assert run("mascot", PYTHONIOENCODING="cp1252").stderr == b""
+    for encoding in ("ascii", "cp850", "cp1252"):
+        assert run("mascot", PYTHONIOENCODING=encoding).stderr == done.stderr
     assert run("mascot", "-q").stderr == b""
 
 

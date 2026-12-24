@@ -36,11 +36,11 @@ EXCLUDED = (
 
 
 def source_date() -> str:
-    """The time of the last commit, so the same source gives the same bytes."""
+    """The time of the last change to the program, so the same source gives the same bytes."""
     git = shutil.which("git")
     if not git:
         raise SystemExit("git was not found")
-    command = [git, "-C", str(ROOT), "log", "-1", "--format=%ct"]
+    command = [git, "-C", str(ROOT), "log", "-1", "--format=%ct", "--", "src", "installer"]
     return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
 
 

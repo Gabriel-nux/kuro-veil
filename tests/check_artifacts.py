@@ -1,10 +1,8 @@
 """Checks on the executables in dist/. Run by scripts/check_all.ps1 after a build."""
 
-import os
 import subprocess
 
 import install_kuro_veil as setup
-import pytest
 import test_tui
 from conftest import ROOT
 
@@ -43,24 +41,3 @@ def test_program_reads_a_config_file(tmp_path):
 
 def test_program_works_in_a_real_console(tmp_path):
     test_tui.drive_windows_console(tmp_path, KURO_VEIL_EXE=str(PROGRAM))
-
-
-def test_setup_installs_updates_and_removes_files(tmp_path):
-    folder = tmp_path / "Kuro Veil"
-    options = ("--silent", "--files-only", "--dir", str(folder))
-    for _ in range(2):
-        done = run(SETUP, *options)
-        assert done.returncode == 0, done.stdout
-        assert {path.name for path in folder.iterdir()} == {*setup.FILES, setup.MANIFEST}
-    assert setup.digest(folder / setup.EXE) == setup.digest(PROGRAM)
-    assert "PyYAML" in (folder / setup.LICENSES).read_text("utf-8")
-    done = run(folder / setup.UNINSTALLER, "--silent", cwd=tmp_path)
-    assert done.returncode == 0, done.stdout
-    assert not folder.exists()
-
-
-@pytest.mark.parametrize("tail", ["\\..\\x", "\\a:b"])
-def test_setup_refuses_unsafe_folders(tmp_path, tail):
-    done = run(SETUP, "--silent", "--files-only", "--dir", str(tmp_path) + tail)
-    assert done.returncode == 2
-    assert os.listdir(tmp_path) == []
