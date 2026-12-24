@@ -10,7 +10,10 @@ project uses [Semantic Versioning](https://semver.org/).
 - An interactive console. `kuro-veil` with no arguments opens it on a terminal, and so does
   `kuro-veil menu`. It masks the clipboard, pasted text, files, and directories, restores them from
   a map, and audits without changing anything. `--no-anim` keeps the screen still.
-- `kuro-veil mascot` shows a larger Kuro when the terminal has room.
+- `kuro-veil-setup.exe`, a Windows installer that needs neither Python nor administrator rights. It
+  checks every file against its SHA-256, adds shortcuts and a `PATH` entry, and undoes everything if
+  any step fails.
+- `kuro-veil mascot` shows the largest Kuro that fits, up to 84 x 40 characters.
 
 ### Changed
 
@@ -18,8 +21,10 @@ project uses [Semantic Versioning](https://semver.org/).
   for that. Pipes and options work as before.
 - `menu` and `console` are commands now, so a file with one of those names needs a path, as in
   `kuro-veil ./menu`.
-- Kuro is drawn with half blocks in 24-bit color over a transparent background, and as a plain
-  silhouette without color.
+- Kuro is drawn in ASCII at 24 frames per second, with directional outlines and 24-bit color over a
+  transparent background. Without color, the characters are the same.
+- While the console or an animation is on screen, the Windows console uses UTF-8. The previous code
+  pages and window title come back at the end.
 
 ## [0.1.1] - 2026-12-23
 

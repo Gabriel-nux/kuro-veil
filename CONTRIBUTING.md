@@ -12,6 +12,9 @@ pytest
 On Windows, `scripts/check_all.ps1` runs the full gate: tests, linters, secret scan,
 workflow audit, and line endings.
 
+To build the Windows installer, run `pip install -e ".[build]"` and then
+`python installer/build_windows.py`. The gate checks whatever is in `dist/`.
+
 ## Ground rules
 
 - **Synthetic data only.** Never paste a real document number, token, or log into an

@@ -10,18 +10,23 @@
 CSVs, and SQL dumps before they leave your machine, and puts the original values back when
 the answer returns. It never opens a network connection.
 
+<p align="center">
+  <img src="docs/assets/kuro-veil-ascii.gif" width="440" alt="Kuro, a black cat with purple eyes, drawn with colored ASCII characters">
+</p>
+
 ```text
- ▄▄▄     ▄▄
- ████████▀█            █ ▄▀  █  █  █▀▀▄  ▄▀▀▄       █   █  █▀▀▀  █  █
-  █▄ ██▄▄▄█            █▀▄   █  █  █▀▀▄  █  █  ▀▀▀  ▀▄ ▄▀  █▀▀   █  █
-  ▀███████             ▀  ▀   ▀▀   ▀  ▀   ▀▀          ▀    ▀▀▀▀  ▀  ▀▀▀▀
-   ████████    ██▀     v0.2.0  MASK SECRETS BEFORE THEY LEAVE THIS MACHINE
-   █████████  ██
-   █████████▄  ██▄     ENGINE    :: PYTHON 3.13, NO DEPENDENCIES
-   ███▀███████▄ ██▄    NETWORK   :: ZERO EGRESS (AST-VERIFIED)
-   ██  ████████  ██    DETECTORS :: 24 ACTIVE
-  ▄██  ████████▄▄██    CONFIG    :: DEFAULT
-  ███ ███▀▀▀▀▀▀▀▀▀
+   -        \
+   ]-------#|              █ ▄▀  █  █  █▀▀▄  ▄▀▀▄       █   █  █▀▀▀  █  █
+   |###~{##)|              █▀▄   █  █  █▀▀▄  █  █  ▀▀▀  ▀▄ ▄▀  █▀▀   █  █
+   \\{-}][{f|       /\     ▀  ▀   ▀▀   ▀  ▀   ▀▀          ▀    ▀▀▀▀  ▀  ▀▀▀▀
+    |}[j)[}[|      /\
+    |_~[_+~+[|    |[       v0.2.0  MASK SECRETS BEFORE THEY LEAVE THIS MACHINE
+    |~i~_~i-_)\   |{
+    |+_(1?<-?1)\   \|      ENGINE    :: PYTHON 3.13, NO DEPENDENCIES
+    |<\  j-][<i>/  |)|     NETWORK   :: ZERO EGRESS (AST-VERIFIED)
+    |~|  {?+illl~|  x|     DETECTORS :: 24 ACTIVE
+    \+u |]+~__+<{XXr/      CONFIG    :: DEFAULT
+   \--rz\-//  -----
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸●╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ╭─ MODULES ────────────────╮ ╭─ CLIPBOARD VEIL ───────────────────────────────────╮
 │ ▸ [01] CLIPBOARD VEIL    │ │ Mask the text you just copied and put the clean    │
@@ -31,29 +36,57 @@ the answer returns. It never opens a network connection.
 │   [05] AUDIT SCAN        │ │ [14:02:11] CLIP :: 2 API_KEY, 1 CPF                │
 │   [06] MASCOT & DETECTORS│ │ [14:03:40] AUDIT :: CLEAN                          │
 │                          │ │                                                    │
-│                          │ │                                                    │
 ╰──────────────────────────╯ ╰────────────────────────────────────────────────────╯
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸●╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-[↑↓/jk] Move  [Enter] Run  [1-6] Quick  [a] Anim Off  [q/Esc] Quit AIR-GAPPED ▅▇▅▂▂
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸●╺
+[↑↓/jk] Move  [Enter] Run  [1-6] Quick  [a] Anim Off  [q/Esc] Quit AIR-GAPPED ░▒▓█▓
 ```
 
-<!-- Demo GIF: record the console, save it as docs/demo.gif, and replace the block above with
-![The kuro-veil console masking the clipboard](docs/demo.gif) -->
+## Install
+
+### Option 1: Windows installer (recommended, no Python required)
+
+1. Download `kuro-veil-setup.exe` from the
+   [Releases](https://github.com/Gabriel-nux/kuro-veil/releases) page.
+2. Double-click it and press Enter twice.
+
+That adds a Start Menu and a Desktop shortcut, and makes `kuro-veil` available in any new Command
+Prompt or PowerShell window. It installs to `%LOCALAPPDATA%\KuroVeil` for the current user, so it
+never asks for administrator rights. Remove it from **Settings > Apps** like any other program.
+
+The executables are not code-signed, so Windows SmartScreen may warn about an unknown publisher.
+Compare the hash with the one in `SHA256SUMS.txt`, on the same page, before you run it:
+
+```bat
+certutil -hashfile kuro-veil-setup.exe SHA256
+```
+
+`kuro-veil-setup.exe --silent` asks nothing, and `--help` lists the other options.
+
+### Option 2: Python 3.10+ (Windows, Linux, macOS)
+
+```sh
+pipx install git+https://github.com/Gabriel-nux/kuro-veil
+```
+
+`pipx` puts the command on your `PATH`. Inside a virtual environment, `pip install` works too.
 
 ## Quick start
 
-```sh
-pip install git+https://github.com/Gabriel-nux/kuro-veil
-kuro-veil
-```
-
-That opens the console. Copy some text, press Enter on `CLIPBOARD VEIL`, and paste the clean
-version. Every module shows the command that does the same thing, so scripts are one step away:
+Run `kuro-veil` with no arguments to open the console. Copy some text, press Enter on
+`CLIPBOARD VEIL`, and paste the clean version. Every module shows the command that does the same
+thing, so scripts are one step away:
 
 ```sh
+# PowerShell, bash, zsh
 cat app.log | kuro-veil > clean.log
 kuro-veil prompt.txt -o safe.txt --map prompt.map.json
 kuro-veil restore --map prompt.map.json answer.txt
+```
+
+```bat
+:: Windows Command Prompt
+type app.log | kuro-veil > clean.log
+echo cpf 529.982.247-25 | kuro-veil
 ```
 
 ## The console
@@ -200,9 +233,11 @@ a config turns detection down, kuro-veil says so on `stderr`. Use `--no-config` 
 
 ## Kuro
 
-Kuro is a real pixel art animation. Each character holds two square pixels in 24-bit color, and
-the background stays transparent on any terminal theme. The frames ship as plain Python, so no
-image library is needed at runtime. Add `--animate` to any command to see him move next to the
+Kuro is a pixel art animation turned into ASCII: the brightness of each cell picks a character from
+a ramp of 70, a Sobel filter draws the outlines with `-`, `|`, `/`, and `\`, and 24-bit color does
+the rest. He comes in four sizes, up to 84 x 40, and the largest one that fits is shown at 24 frames
+per second. The background stays transparent, and `NO_COLOR=1` keeps the same characters. The frames
+ship as plain Python, so no image library is needed at runtime. Add `--animate` to any command to see him move next to the
 summary, or run `kuro-veil mascot`. The terminal is restored on exit, Ctrl+C, and `SIGTERM`.
 
 ## Limits
@@ -221,8 +256,10 @@ summary, or run `kuro-veil mascot`. The terminal is restored on exit, Ctrl+C, an
   by hand appears as you type it, and is masked once it looks like a secret.
 - The end of a paste is recognized by a pause. If a slow connection stalls for 0.4 s right after a
   line that says `END`, the live sanitizer stops there. Compare the character count, or use a file.
-- The activity meter and the scanner need a font with block and box characters, such as Cascadia
-  Mono, the default of Windows Terminal.
+- The console needs a font with block and box characters, such as Consolas or Cascadia Mono. Lucida
+  Console lacks the rounded corners.
+- The Windows executables carry PyYAML, so `.kuroveil.yaml` works without installing anything. They
+  unpack themselves to a temporary folder on each run, which adds about half a second.
 
 ## Learn more
 

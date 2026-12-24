@@ -104,7 +104,7 @@ directory for a link. That process could already read the same files, so this is
 ## Terminal output
 
 Outside the console, `stdout` is reserved for sanitized text. The player writes to `stderr`,
-redraws only the rows that changed, and restores the cursor and colors in `finally`. `SIGTERM`,
+redraws only the rows that changed, sends nothing when none did, and restores the cursor and colors in `finally`. `SIGTERM`,
 `SIGHUP`, and `SIGBREAK` are turned into the same exit path as Ctrl+C while an animation is running.
 
 ## Console
@@ -132,23 +132,58 @@ redraws only the rows that changed, and restores the cursor and colors in `final
 
 ## Mascot pipeline
 
-`tools/bake_mascot.py` runs offline, at development time, and needs Pillow:
+`tools/bake_mascot.py` runs offline, at development time, and needs Pillow and numpy. Every step works
+on whole arrays:
 
-1. Flood-fill the dark backdrop from the border. Black fur inside the body is not connected
-   to it, so it stays.
-2. Crop all frames to the same content box, widened to the preset's aspect to keep pixels square.
-3. Grade the colors: dark fur is lifted to a slate blue, the rim light turns cold, and the eyes snap
-   to the brand purples.
-4. Scale down by vote. Each cell takes its most common color, with bright pixels weighing more,
-   because an average would blur the pixel art and lose the thin outline.
-5. Pack two pixels per character with `▀` and `▄`, using the text color for one and the background color
-   for the other. A color is written only when it changes along the row.
-6. Draw the same shape in plain blocks, with the eyes open, for `NO_COLOR`.
-7. Store each unique row once and each frame as a tuple of row indexes.
+1. Flood-fill the dark backdrop (`--black-threshold`) from the border. Black fur inside the body is
+   not connected to it, so it stays.
+2. Blend neighboring frames to reach 24 per second without changing the speed.
+3. Average the area under each cell. A cell is twice as tall as it is wide, and the cat keeps its
+   proportions inside the canvas of the preset. A cubic mean of the brightness keeps the thin rim.
+4. Map the Rec. 601 luma to a ramp of 70 characters, from `.` to `$`.
+5. Run a 3x3 Sobel filter. Above `--edge-threshold`, the cell gets the stroke that follows the edge:
+   `-`, `|`, `/`, or `\`.
+6. Raise the dark colors (`--lift`, `--saturation`) without changing their hue, and snap the eyes to
+   the brand purples.
+7. Hold a cell until it changes enough to matter. Otherwise the shading would shimmer.
+8. Reduce the colors to a palette of 52, and store each unique row once, as text plus runs such as
+   `12a3b`. The player paints a row the first time it is shown.
 
-There are two presets: `HEADER` (20 x 11 characters) and `SHOWCASE` (36 x 21).
+| Preset | Characters | Where |
+|---|---|---|
+| `COMPACT` | 24 x 12 | Summaries, and the console in small windows |
+| `HEADER` | 34 x 16 | The console from 96 x 28, and `--animate` |
+| `STAGE` | 48 x 23 | `mascot` and module `[06]` in a 120 x 30 window |
+| `SHOWCASE` | 84 x 40 | `mascot` and module `[06]` in a large window |
 
 ```sh
-pip install "kuro-veil[tools]"
-python tools/bake_mascot.py path/to/mascot.gif
+pip install -e ".[tools]"
+python tools/bake_mascot.py path/to/mascot.gif --export-gif --export-ico
 ```
+
+`--export-gif` draws the animation of the README off screen, and `--export-ico` makes the icon.
+
+## Windows installer
+
+`installer/build_windows.py` packs `kuro-veil.exe`, puts it in an archive with the uninstaller, the
+icon, the licenses, and a SHA-256 manifest, and packs that with `install_kuro_veil.py` into
+`kuro-veil-setup.exe`. The same commit and tools give the same bytes.
+
+- **Transaction.** Files go to `.staging-<id>` inside the destination and are hashed there. The old
+  ones move to `.backup-<id>`, next to a journal of what existed, and the new ones take their place.
+  Any failure or Ctrl+C undoes every step in reverse. Deleting the journal is what completes the
+  setup, so after a power cut the next run finds it and puts the old version back as a whole.
+- **Destination.** `..`, `:` in a name, reserved names, links, and network drives are refused. So is a
+  folder with files that did not come from this installer, even if they have the same names.
+- **PATH.** Only `HKCU\Environment` is written. The type of the value and every other entry stay as
+  they were, and an entry that is already there is not repeated.
+- **Shortcuts** are written through `IShellLinkW`, without a script host or a command line. They start in
+  the user profile, so a map saved by name does not land in the program folder. A shortcut with the
+  same name that was already there is left alone.
+- **Uninstalling** removes only what the setup recorded as added, in its entry in the list of apps.
+  Anything else found in the folder is kept and reported. The uninstaller cannot delete itself while it
+  runs, so it moves to the temporary folder, where the next setup removes it.
+- No network module is packed into any of the executables.
+
+Someone who can already write to the profile of the user can replace the installed program. That is true
+for any per-user installation, and out of scope here.
