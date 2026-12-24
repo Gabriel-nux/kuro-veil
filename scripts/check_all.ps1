@@ -13,16 +13,22 @@ $checks = [ordered]@{
     'pytest (50ms)' = @($python, '-m', 'pytest', '-ra', 'tests/test_linearity.py::test_builtin_patterns_stay_linear')
     'pytest (cli)'  = @($python, '-m', 'pytest', '-ra', 'tests/test_cli.py', 'tests/test_offline.py', 'tests/test_clipboard.py')
     'pytest (O(n))' = @($python, '-m', 'pytest', '-ra', 'tests/test_linearity.py::test_time_grows_with_size_not_its_square')
-    'pytest (core)' = @($python, '-m', 'pytest', '-ra', 'tests', '--ignore=tests/test_cli.py', '--ignore=tests/test_offline.py', '--ignore=tests/test_clipboard.py', '--ignore=tests/test_linearity.py')
+    'pytest (bake)' = @($python, '-m', 'pytest', '-ra', 'tests/test_bake.py', 'tests/test_installer.py')
+    'pytest (core)' = @($python, '-m', 'pytest', '-ra', 'tests', '--ignore=tests/test_bake.py', '--ignore=tests/test_installer.py', '--ignore=tests/test_cli.py', '--ignore=tests/test_offline.py', '--ignore=tests/test_clipboard.py', '--ignore=tests/test_linearity.py')
     'ruff'          = @($python, '-m', 'ruff', 'check', '.')
-    'ruff security' = @($python, '-m', 'ruff', 'check', '--select', 'S', 'src', 'tools')
-    'bandit'        = @($python, '-m', 'bandit', '-q', '-c', 'pyproject.toml', '-r', 'src', 'tools')
+    'ruff security' = @($python, '-m', 'ruff', 'check', '--select', 'S', 'src', 'tools', 'installer')
+    'bandit'        = @($python, '-m', 'bandit', '-q', '-c', 'pyproject.toml', '-r', 'src', 'tools', 'installer')
     'zizmor'        = @((Join-Path $root '.venv\Scripts\zizmor.exe'), '--offline', '--no-progress', '.github/workflows')
     'pip-audit'     = @((Join-Path $root '.venv\Scripts\pip-audit.exe'), '--skip-editable', '--progress-spinner', 'off', '--ignore-vuln', $accepted)
     'gitleaks'      = @('gitleaks', 'git', '--no-banner', '--redact', '.')
     'gitleaks tree' = @('gitleaks', 'dir', '--no-banner', '--redact', 'src')
     'actionlint'    = @('actionlint')
 }
+$missing = @()
+if (Test-Path (Join-Path $root 'dist\SHA256SUMS.txt')) {
+    $checks['pytest (exe)'] = @($python, '-m', 'pytest', '-ra', 'tests/check_artifacts.py')
+}
+else { $missing += 'executables (installer/build_windows.py)' }
 
 function Resolve-Tool([string]$name) {
     $command = Get-Command $name -ErrorAction SilentlyContinue
@@ -33,7 +39,6 @@ function Resolve-Tool([string]$name) {
 }
 
 $failed = @()
-$missing = @()
 $logs = Join-Path ([IO.Path]::GetTempPath()) ('kuro-veil-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $logs | Out-Null
 try {
@@ -67,7 +72,7 @@ finally {
 }
 
 $files = @(git ls-files --cached --others --exclude-standard)
-$crlf = @($files | Where-Object { (Test-Path -LiteralPath $_) -and [IO.File]::ReadAllText((Join-Path $root $_)).Contains("`r") })
+$crlf = @($files | Where-Object { $_ -notmatch '\.(gif|ico)$' } | Where-Object { (Test-Path -LiteralPath $_) -and [IO.File]::ReadAllText((Join-Path $root $_)).Contains("`r") })
 Write-Output ('{0,-14} {1}  {2} files' -f 'line endings', $(if ($crlf) { 'FAIL' } else { 'ok  ' }), $files.Count)
 if ($crlf) { $failed += 'line endings'; $crlf }
 

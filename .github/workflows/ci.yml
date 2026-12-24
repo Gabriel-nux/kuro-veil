@@ -34,7 +34,7 @@ jobs:
       - name: Lint
         run: python -m ruff check .
       - name: Static security analysis
-        run: python -m bandit -q -c pyproject.toml -r src tools
+        run: python -m bandit -q -c pyproject.toml -r src tools installer
       - name: Test
         env:
           # Shared runners are slower and noisier than the 50 ms local budget allows for.
