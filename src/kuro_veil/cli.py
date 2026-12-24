@@ -379,7 +379,8 @@ def _report(verb: str, counts: Counter[str], options: argparse.Namespace) -> Non
         return
     color = _use_color(options.no_color)
     if options.animate and mascot.supports_escapes(sys.stderr):
-        mascot.play(sys.stderr, caption, color, seconds=3)
+        with mascot.utf8_terminal(sys.stderr):
+            mascot.play(sys.stderr, caption, color, seconds=3)
     else:
         mascot.show(sys.stderr, caption, color)
 
@@ -484,12 +485,10 @@ def _run_restore(arguments: Sequence[str]) -> int:
 
 
 def _console_ready() -> bool:
-    return (
-        keyboard.is_terminal(sys.stdin)
-        and sys.stdout is not None
-        and mascot.supports_escapes(sys.stdout)
-        and mascot.supports_blocks(sys.stdout)
-    )
+    if not keyboard.is_terminal(sys.stdin) or sys.stdout is None:
+        return False
+    with mascot.utf8_terminal(sys.stdout):
+        return mascot.supports_escapes(sys.stdout) and mascot.supports_blocks(sys.stdout)
 
 
 def _run_console(arguments: Sequence[str]) -> int:
@@ -510,13 +509,14 @@ def _run_mascot(arguments: Sequence[str]) -> int:
     color = _use_color(options.no_color)
     if mascot.supports_escapes(sys.stderr):
         try:
-            mascot.play(
-                sys.stderr,
-                color=color,
-                fps=options.fps,
-                seconds=options.seconds,
-                preset=mascot.SHOWCASE,
-            )
+            with mascot.utf8_terminal(sys.stderr):
+                mascot.play(
+                    sys.stderr,
+                    color=color,
+                    fps=options.fps,
+                    seconds=options.seconds,
+                    presets=mascot.PRESETS,
+                )
         except KeyboardInterrupt:
             return EXIT_OK
     else:

@@ -43,7 +43,7 @@ LABEL_COLORS = {
 }
 
 RESET = "\x1b[0m"
-_METER = "▁▂▃▅▆▇"
+_METER = "░▒▓█"
 _STYLE = re.compile(r"\x1b\[[0-9;]*m")
 _TAG = re.compile(r"\[([A-Z][A-Z0-9_]{0,48})_[0-9]{1,12}\]")
 _SEQUENCE = re.compile(
@@ -175,7 +175,7 @@ class Theme:
         return self._run(line)
 
     def meter(self, step: int, cells: int = 5) -> str:
-        levels = [_METER[ping_pong(step + 2 * x, len(_METER))] for x in range(cells)]
+        levels = [_METER[ping_pong(step + x, len(_METER))] for x in range(cells)]
         return self.paint("".join(levels), GREEN)
 
     def label(self, label: str) -> str:

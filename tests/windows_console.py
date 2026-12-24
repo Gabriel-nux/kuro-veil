@@ -61,7 +61,10 @@ def state(stdin):
             mode = wintypes.DWORD()
             kernel32.GetConsoleMode(target, ctypes.byref(mode))
             modes.append(mode.value)
-        return [bool(cursor.visible), *modes]
+        title = ctypes.create_unicode_buffer(200)
+        kernel32.GetConsoleTitleW(title, 200)
+        pages = [kernel32.GetConsoleOutputCP(), kernel32.GetConsoleCP()]
+        return [bool(cursor.visible), *modes, *pages, title.value]
 
 
 def press(stdin, text):
@@ -86,11 +89,15 @@ def wait(text):
 
 def drive(report, keys, stdin):
     subprocess.run(["cmd", "/c", "mode con cols=100 lines=30"], check=True)
+    # A parent that ignores Ctrl+C passes that on, and the programs started here must hear it.
+    kernel32.SetConsoleCtrlHandler(None, False)
+    kernel32.SetConsoleOutputCP(850)
+    kernel32.SetConsoleCP(850)
+    kernel32.SetConsoleTitleW("before")
     report["before"] = state(stdin)
-    with console("CONOUT$") as (out, _):
-        command = [sys.executable, "-m", "kuro_veil"]
-        app = subprocess.Popen(command, stdin=keys, stdout=out, stderr=out)
+    app = start(keys)
     report["home"] = wait("MODULES")
+    report["during"] = state(stdin)
     press(stdin, "2")
     wait("Paste or type")
     line = "\u00e0H caf\u00e9 jane.doe@example.com ok\r"
@@ -110,7 +117,37 @@ def drive(report, keys, stdin):
     code = app.wait(timeout=15)
     report["after"] = state(stdin)
     report["left"] = screen()
+
+    # The legacy setting makes Python encode for the code page instead of using the wide functions.
+    app = start(keys, PYTHONLEGACYWINDOWSSTDIO="1")
+    wait("AIR-GAPPED")
+    interrupt(app, 130)
+    report["interrupted"] = state(stdin)
+    app = start(keys, "mascot")
+    wait("|")
+    report["mascot"] = state(stdin)
+    interrupt(app, 0)
+    report["mascot after"] = state(stdin)
     return code
+
+
+def start(keys, *arguments, **environ):
+    packed = os.environ.get("KURO_VEIL_EXE")
+    command = [*([packed] if packed else [sys.executable, "-m", "kuro_veil"]), *arguments]
+    with console("CONOUT$") as (out, _):
+        return subprocess.Popen(
+            command, stdin=keys, stdout=out, stderr=out, env={**os.environ, **environ}
+        )
+
+
+def interrupt(app, expected):
+    """Press Ctrl+C for the whole console, while this process ignores it."""
+    kernel32.SetConsoleCtrlHandler(None, True)
+    kernel32.GenerateConsoleCtrlEvent(0, 0)
+    code = app.wait(timeout=15)
+    kernel32.SetConsoleCtrlHandler(None, False)
+    if code != expected:
+        raise RuntimeError(f"exit status {code} after Ctrl+C")
 
 
 if __name__ == "__main__":

@@ -23,13 +23,14 @@ from .errors import KuroVeilError
 from .sanitizer import Sanitizer
 
 ENTER = "\x1b[?1049h" + mascot.HIDE_CURSOR + "\x1b[?7l"
-LEAVE = "\x1b[?2026l" + theme.RESET + "\x1b[?7h" + mascot.SHOW_CURSOR + "\x1b[?1049l"
-SYNC_ON, SYNC_OFF = "\x1b[?2026h", "\x1b[?2026l"
+LEAVE = mascot.SYNC_OFF + theme.RESET + "\x1b[?7h" + mascot.SHOW_CURSOR + "\x1b[?1049l"
+TITLE = "kuro-veil \u2014 Offline Sanitizer"
 
 TICK = 0.075
 POLL = 0.015
 SWEEP = 0.25
 FULL_COLS, FULL_LINES = 84, 24
+WIDE_COLS, WIDE_LINES = 96, 28
 MAX_COLS = 120
 PASTE_KEYS = 3
 QUIET = 0.4
@@ -194,7 +195,7 @@ class Console:
             if row >= len(old) or old[row] != new:
                 out.append(f"\x1b[{row + 1};1H{new}\x1b[K")
         if out:
-            self.out.write(f"{SYNC_ON}\x1b[H{''.join(out)}{SYNC_OFF}")
+            self.out.write(f"{mascot.SYNC_ON}\x1b[H{''.join(out)}{mascot.SYNC_OFF}")
             self.out.flush()
         self._shown, self._shown_size = frame, size
 
@@ -207,9 +208,8 @@ class Console:
         # Escapes go first: they could split a secret in two and hide it from the detectors.
         return self._veil(theme.safe_text(str(text)))
 
-    def _pause(self) -> str | None:
+    def _pause(self, deadline: float) -> str | None:
         """Wait for the next frame, answering a key within milliseconds."""
-        deadline = self.clock() + TICK
         while True:
             key = self.keys.poll()
             if key:
@@ -219,10 +219,13 @@ class Console:
                 return None
             self.sleep(min(POLL, left))
 
-    def key(self, render: Callable[[], Sequence[str]], typing: bool = False) -> str:
+    def key(
+        self, render: Callable[[], Sequence[str]], typing: bool = False, frame: float = TICK
+    ) -> str:
         while True:
+            started = self.clock()
             self.draw(render())
-            key = self._pause()
+            key = self._pause(started + frame)
             if key is None:
                 continue
             if typing:
@@ -326,14 +329,19 @@ class Console:
 
     def _full(self) -> list[str]:
         cols, tick, paint = self.cols, self.tick, self.theme.paint
-        cat = mascot.HEADER.frame(int(tick * TICK * mascot.art.FPS), self.theme.color)
+        size = self.size()
+        wide = size.columns >= WIDE_COLS and size.lines >= WIDE_LINES
+        preset = mascot.HEADER if wide else mascot.COMPACT
+        cat = preset.frame(int(tick * TICK * mascot.art.FPS), self.theme.color)
         tagline = paint(f"v{__version__}", theme.CYAN) + paint(
             "  MASK SECRETS BEFORE THEY LEAVE THIS MACHINE", theme.MUTED
         )
-        side = ["", *(self.theme.wave(row, tick) for row in WORDMARK), tagline, "",
+        side = ["", *(self.theme.wave(row, tick) for row in WORDMARK), "", tagline, "",
                 *self._telemetry(), ""]  # fmt: skip
+        above = (preset.rows - len(side)) // 2
+        side = [*[""] * above, *side, *[""] * (preset.rows - len(side) - above)]
         header = [
-            theme.fit(line, mascot.HEADER.cols + 3) + text
+            theme.fit(line, preset.cols + 3) + text
             for line, text in zip(cat, side, strict=True)
         ]
 
@@ -540,7 +548,7 @@ class Console:
                 self.theme.scanner(cells, 4 * self.tick, tail=24),
             ]
             self.draw(self._page(title, body, "[a] Skip animation"))
-            if self._pause() in ("a", "A"):
+            if self._pause(self.clock() + TICK) in ("a", "A"):
                 self.animate = False
         worker.join()
 
@@ -841,7 +849,7 @@ class Console:
             if matrix:
                 key = self.show(title, self._matrix(), "[Tab] Mascot  [q] Back", accept=("tab",))
             else:
-                key = self.key(render)
+                key = self.key(render, frame=1 / mascot.art.FPS)
             if key in ("enter", "b", "q", "esc"):
                 return
             if key == "tab":
@@ -854,11 +862,9 @@ class Console:
                 speed = max(0.25, speed / 2)
 
     def _portrait(self, frame: int) -> list[str]:
-        presets = (mascot.SHOWCASE, mascot.HEADER)
-        fitting = [p for p in presets if p.rows <= self.rows - 7 and p.cols + 4 <= self.cols]
-        if not fitting:
+        preset, step = mascot.largest(mascot.PRESETS, self.cols - 4, self.rows - 7), self.tick
+        if not preset:
             return ["Enlarge the window to see Kuro."]
-        preset, step = fitting[0], self.tick
         cells = preset.cols + 4
         margin = " " * ((self.cols - cells) // 2)
         edge = [self.theme.wave("│", step - 2 * row) for row in range(preset.rows)]
@@ -912,5 +918,9 @@ class Console:
 
 
 def run(stdin: TextIO, stdout: TextIO, color: bool, animate: bool) -> None:
-    with mascot.guarded(stdout, ENTER, LEAVE), keyboard.session(stdin) as keys:
+    with (
+        mascot.utf8_terminal(stdout, TITLE),
+        mascot.guarded(stdout, ENTER, LEAVE),
+        keyboard.session(stdin) as keys,
+    ):
         Console(stdout, keys, color, animate).run()

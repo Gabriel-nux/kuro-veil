@@ -113,10 +113,92 @@ def test_full_and_compact_layouts():
     assert "MODULES" in full.screen() and "SESSION LOG" in full.screen()
     assert "ZERO EGRESS (AST-VERIFIED)" in full.screen()
     assert shown[-1].startswith("[↑↓/jk] Move") and "AIR-GAPPED" in shown[-1]
-    assert {len(line) for line in shown[12:22]} == {83}
+    assert {len(line) for line in shown[13:22]} == {83}
     compact = Session(cols=83, lines=24)
     compact.console.draw(compact.console.home())
     assert "╭" not in compact.screen() and "[06]" in compact.screen()
+
+
+def test_wide_windows_get_the_larger_cat():
+    for size, preset in (((96, 28), mascot.HEADER), ((95, 28), mascot.COMPACT),
+                         ((96, 27), mascot.COMPACT)):  # fmt: skip
+        session = Session(cols=size[0], lines=size[1])
+        session.console.draw(session.console.home())
+        shown = session.screen().split("\n")
+        assert len(shown) == size[1]
+        assert "\u25cf" in shown[preset.rows]
+        for row, line in enumerate(preset.frame(0, color=False)):
+            assert shown[row].startswith(line)
+
+
+def test_every_character_exists_in_consolas():
+    # What Consolas has among the characters a console screen may want. Eighth blocks are not there.
+    known = set("─━│╭╮╯╰├┤┼╸╺▀▄█▌░▒▓●▸↑↓—")
+    session = Session(cols=120, lines=50, color=False, animate=True)
+    console, seen = session.console, set()
+    console.log("CLIP", "1 CPF")
+    pages = [console.home, console._compact, lambda: console._page("T", console._matrix(), "[q]"),
+             lambda: console._page("T", console._portrait(5), "[q]")]  # fmt: skip
+    for step in range(60):
+        session.now = step * tui.TICK
+        for page in pages:
+            seen |= set("".join(page()))
+    unusual = {char for char in seen if not char.isascii()}
+    assert unusual <= known
+    assert {"░", "▒", "▓"} <= unusual
+    assert not unusual & set("▁▂▃▄▅▆▇") - {"▄"}
+    if os.name == "nt":
+        assert missing_glyphs("Consolas", known | {"▁"}) == {"▁"}
+
+
+def missing_glyphs(face, characters):
+    import ctypes
+    from ctypes import wintypes
+
+    gdi = ctypes.WinDLL("gdi32")
+    gdi.CreateCompatibleDC.restype = gdi.CreateFontW.restype = wintypes.HANDLE
+    gdi.SelectObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    gdi.GetGlyphIndicesW.argtypes = (
+        wintypes.HANDLE, wintypes.LPCWSTR, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
+    )  # fmt: skip
+    gdi.DeleteDC.argtypes = gdi.DeleteObject.argtypes = (wintypes.HANDLE,)
+    device = gdi.CreateCompatibleDC(None)
+    font = gdi.CreateFontW(16, *[0] * 12, face)
+    gdi.SelectObject(device, font)
+    text = "".join(sorted(characters))
+    found = (wintypes.WORD * len(text))()
+    gdi.GetGlyphIndicesW(device, text, len(text), found, 1)
+    gdi.DeleteDC(device)
+    gdi.DeleteObject(font)
+    return {char for char, index in zip(text, found, strict=True) if index == 0xFFFF}
+
+
+if os.name == "nt":
+
+    @pytest.mark.parametrize(("length", "error"), [(0, 0), (0, 5), (3, 0)])
+    def test_console_title_and_pages_come_back(monkeypatch, length, error):
+        import ctypes
+
+        from kuro_veil import win32
+
+        calls = []
+
+        class Kernel:
+            def GetConsoleTitleW(self, buffer, size):
+                buffer.value = "old"[:length]
+                ctypes.set_last_error(error)
+                return length
+
+            def __getattr__(self, name):
+                return lambda *value: calls.append((name, *value)) or 437
+
+        monkeypatch.setattr(win32, "_kernel32", Kernel())
+        with pytest.raises(RuntimeError), win32.utf8_console("new"):
+            raise RuntimeError
+        titles = [value for name, *value in calls if name == "SetConsoleTitleW"]
+        assert titles == ([] if error else [["new"], ["old"[:length]]])
+        pages = [value for name, *value in calls if name == "SetConsoleOutputCP"]
+        assert pages == [[65001], [437]]
 
 
 def test_navigation_wraps_and_quits():
@@ -135,7 +217,8 @@ def test_frames_are_single_synchronized_writes_without_clearing():
         session.console.draw(session.console.home())
         session.now += tui.TICK
     assert len(writes) == 5
-    assert all(w.startswith(tui.SYNC_ON + "\x1b[H") and w.endswith(tui.SYNC_OFF) for w in writes)
+    assert all(w.startswith(mascot.SYNC_ON + "\x1b[H") for w in writes)
+    assert all(w.endswith(mascot.SYNC_OFF) for w in writes)
     assert "\x1b[J" in writes[0]
     assert not any("\x1b[J" in w or "\x1b[2J" in w for w in writes[1:])
 
@@ -152,10 +235,10 @@ def test_still_screen_is_not_written_again():
 def test_animations_move_every_part_of_the_home_screen():
     session = Session(cols=84, lines=24, animate=True)
     first = session.console.home()
-    session.now = 0.5
+    session.now = 0.4
     second = session.console.home()
     changed = {row for row in range(24) if first[row] != second[row]}
-    assert {1, 2, 3, 11, 13, 22, 23} <= changed
+    assert {1, 2, 3, 12, 14, 22, 23} <= changed
 
 
 def test_keys_are_answered_within_one_poll():
@@ -432,6 +515,18 @@ def test_weaker_config_is_announced(tmp_path):
     assert session.saw("OFF") and session.saw("BADGE")
 
 
+def test_gallery_runs_at_full_speed():
+    session = Session("6", *[""] * 40, "q", "q", animate=True)
+    session.run()
+    shown = {page for page in session.pages if "Speed" in page}
+    assert len(shown) > 5
+    session = Session(animate=True)
+    drawn = []
+    session.console.keys.poll = lambda: "q" if session.now >= 1 else None
+    session.console.key(lambda: drawn.append(session.now) or [], frame=1 / mascot.art.FPS)
+    assert 23 <= len(drawn) <= 26
+
+
 def test_gallery_controls():
     session = Session("6", " ", "+", "-", "-", "\t", "\x1b", "q", lines=40).run()
     assert session.saw("Pause") and session.saw("Play")
@@ -497,6 +592,9 @@ def test_ctrl_c_during_a_sweep_restores_the_streams(board):
 if os.name == "nt":
 
     def test_real_windows_console(tmp_path):
+        drive_windows_console(tmp_path)
+
+    def drive_windows_console(tmp_path, **settings):
         report = tmp_path / "report.json"
         (tmp_path / "bad.txt").write_text(TEXT)
         hidden = subprocess.STARTUPINFO()
@@ -508,8 +606,8 @@ if os.name == "nt":
             creationflags=subprocess.CREATE_NEW_CONSOLE,
             startupinfo=hidden,
             cwd=tmp_path,
-            env=environ,
-            timeout=60,
+            env={**environ, **settings},
+            timeout=90,
         )
         result = json.loads(report.read_text("utf-8"))
         assert done.returncode == 0, result
@@ -517,8 +615,15 @@ if os.name == "nt":
         assert "12000 characters" in result["paste"]
         assert "[EMAIL_1]" in result["masked"]
         assert "LEAKS DETECTED" in result["audit"]
-        assert not any(value in page for page in result.values() for value in RAW if page != 0)
+        pages = [page for page in result.values() if isinstance(page, str)]
+        assert not any(value in page for page in pages for value in RAW)
         assert result["after"] == result["before"]
+        assert result["before"][-3:] == [850, 850, "before"]
+        assert result["during"][-3:] == [65001, 65001, tui.TITLE]
+        assert "AIR-GAPPED" in result["home"] and "\ufffd" not in result["home"]
+        assert result["interrupted"] == result["before"]
+        assert result["mascot"][-3:] == [65001, 65001, "before"]
+        assert result["mascot after"] == result["before"]
         assert "MODULES" not in result["left"]
 
 

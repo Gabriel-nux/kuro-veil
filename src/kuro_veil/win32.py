@@ -33,6 +33,8 @@ _GMEM_MOVEABLE = 0x0002
 _KEY_EVENT = 1
 _VK_MENU = 0x12
 _READ_BATCH = 4096
+_UTF8 = 65001
+_TITLE_CHARS = 32_768
 
 
 class _SecurityAttributes(ctypes.Structure):
@@ -71,6 +73,12 @@ _declare(
 )  # fmt: skip
 _declare(_kernel32.GetConsoleMode, wintypes.BOOL, wintypes.HANDLE, wintypes.LPDWORD)
 _declare(_kernel32.SetConsoleMode, wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD)
+_declare(_kernel32.GetConsoleOutputCP, wintypes.UINT)
+_declare(_kernel32.SetConsoleOutputCP, wintypes.BOOL, wintypes.UINT)
+_declare(_kernel32.GetConsoleCP, wintypes.UINT)
+_declare(_kernel32.SetConsoleCP, wintypes.BOOL, wintypes.UINT)
+_declare(_kernel32.GetConsoleTitleW, wintypes.DWORD, wintypes.LPWSTR, wintypes.DWORD)
+_declare(_kernel32.SetConsoleTitleW, wintypes.BOOL, wintypes.LPCWSTR)
 _declare(_kernel32.GetNumberOfConsoleInputEvents, wintypes.BOOL, wintypes.HANDLE, wintypes.LPDWORD)
 _declare(
     _kernel32.ReadConsoleInputW, wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(_InputRecord),
@@ -180,6 +188,33 @@ def is_console(descriptor: int) -> bool:
     except OSError:
         return False
     return bool(_kernel32.GetConsoleMode(handle, ctypes.byref(wintypes.DWORD())))
+
+
+@contextmanager
+def utf8_console(title: str | None = None) -> Iterator[None]:
+    """Switch the console to UTF-8, and put its code pages and title back at the end."""
+    pages = (
+        (_kernel32.SetConsoleOutputCP, _kernel32.GetConsoleOutputCP()),
+        (_kernel32.SetConsoleCP, _kernel32.GetConsoleCP()),
+    )
+    before = ctypes.create_unicode_buffer(_TITLE_CHARS)
+    ctypes.set_last_error(0)
+    length = _kernel32.GetConsoleTitleW(before, _TITLE_CHARS)
+    # An empty title also counts as zero. One that cannot be read is not replaced either.
+    named = title is not None and (length > 0 or ctypes.get_last_error() == 0)
+    try:
+        for change, page in pages:
+            if page not in (0, _UTF8):  # 0 means there is no console
+                change(_UTF8)
+        if named:
+            _kernel32.SetConsoleTitleW(title)
+        yield
+    finally:
+        for change, page in pages:
+            if page not in (0, _UTF8):
+                change(page)
+        if named:
+            _kernel32.SetConsoleTitleW(before.value)
 
 
 def read_keys(descriptor: int) -> list[tuple[int, str]]:
