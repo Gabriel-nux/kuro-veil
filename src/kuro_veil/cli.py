@@ -433,7 +433,13 @@ def _run_mascot(arguments: Sequence[str]) -> int:
     color = _use_color(options.no_color)
     if mascot.supports_escapes(sys.stderr):
         try:
-            mascot.play(sys.stderr, color=color, fps=options.fps, seconds=options.seconds)
+            mascot.play(
+                sys.stderr,
+                color=color,
+                fps=options.fps,
+                seconds=options.seconds,
+                preset=mascot.SHOWCASE,
+            )
         except KeyboardInterrupt:
             return EXIT_OK
     else:

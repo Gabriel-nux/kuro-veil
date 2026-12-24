@@ -11,7 +11,7 @@ import yaml
 from test_io_safety import link_directory
 from test_mascot import Terminal
 
-from kuro_veil import cli, clipboard, io_safety, mascot
+from kuro_veil import cli, clipboard, io_safety, mascot, theme
 
 ROOT = Path(__file__).parents[1]
 
@@ -347,7 +347,7 @@ def test_interactive_summary_and_animation(monkeypatch, tmp_path):
     monkeypatch.setenv("COLUMNS", "120")
     monkeypatch.setenv("LINES", "40")
     assert cli.main(["in.txt", "-o", "a.txt"]) == 0
-    assert "masked: 1 CPF | 1 EMAIL | 1 DB_URL" in screen.getvalue()
+    assert "masked: 1 CPF | 1 EMAIL | 1 DB_URL" in theme.strip_ansi(screen.getvalue())
     assert "\x1b[38;2;" in screen.getvalue()
     assert cli.main(["in.txt", "-o", "a.txt", "--animate"]) == 0
     assert played == [{"seconds": 3}]
@@ -375,10 +375,11 @@ def test_version_and_help():
 
 
 def test_mascot_without_a_terminal_prints_one_plain_frame():
-    done = run("mascot")
+    done = run("mascot", PYTHONIOENCODING="utf-8")
     assert (done.returncode, done.stdout) == (0, b"")
-    assert len(done.stderr.splitlines()) == mascot.art.HEIGHT
+    assert len(done.stderr.splitlines()) == mascot.HEADER.rows
     assert b"\x1b" not in done.stderr
+    assert run("mascot", PYTHONIOENCODING="cp1252").stderr == b""
     assert run("mascot", "-q").stderr == b""
 
 

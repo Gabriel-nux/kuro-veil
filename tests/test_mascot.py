@@ -5,8 +5,7 @@ import signal
 
 import pytest
 
-from kuro_veil import mascot
-from kuro_veil import mascot_frames as art
+from kuro_veil import mascot, theme
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -57,15 +56,20 @@ def terminal_size(monkeypatch):
     monkeypatch.setenv("LINES", "40")
 
 
-def test_frames_are_consistent():
-    assert len(art.FRAMES) > 1
-    assert {len(frame) for frame in art.FRAMES} == {art.HEIGHT}
-    assert len(art.COLOR_LINES) == len(art.MONO_LINES)
-    for color, mono in zip(art.COLOR_LINES, art.MONO_LINES, strict=True):
-        assert ANSI.sub("", color) == mono
-        assert mono.isascii() and mono.isprintable()
-        assert "\x1b" not in color or color.endswith("\x1b[0m")
-    assert any("\x1b[38;2;168;85;247m" in art.COLOR_LINES[i] for i in art.FRAMES[0])
+@pytest.mark.parametrize(
+    ("preset", "cols", "rows"),
+    [(mascot.HEADER, range(20, 25), range(9, 12)), (mascot.SHOWCASE, range(36, 43), range(18, 22))],
+)
+def test_frames_are_consistent(preset, cols, rows):
+    assert preset.cols in cols and preset.rows in rows
+    assert len(preset.color_frames) == len(preset.plain_frames) > 1
+    assert {len(frame) for frame in (*preset.color_frames, *preset.plain_frames)} == {preset.rows}
+    for line in (*preset.color_lines, *preset.plain_lines):
+        assert theme.width(line) <= preset.cols
+        assert set(ANSI.sub("", line)) <= set(" ▀▄█")
+        assert "\x1b" not in line or line.endswith("\x1b[0m")
+    assert not any("\x1b" in line for line in preset.plain_lines)
+    assert "38;2;168;85;247" in "".join(preset.frame(0, color=True))
 
 
 def test_animation_redraws_to_the_expected_frame():
@@ -73,9 +77,10 @@ def test_animation_redraws_to_the_expected_frame():
     mascot.play(out, ["one", "two"], seconds=2, fps=8, sleep=ticks.append)
     assert len(ticks) == 15
     screen = Screen(out.getvalue())
-    expected = mascot.compose(art.FRAMES[15 % len(art.FRAMES)], ["one", "two"], color=False)
-    assert screen.text(art.HEIGHT) == [line.rstrip() for line in expected]
-    assert (screen.row, screen.col, screen.cursor) == (art.HEIGHT, 0, True)
+    expected = mascot.compose(mascot.HEADER, 15, ["one", "two"], color=True)
+    rows = mascot.HEADER.rows
+    assert screen.text(rows) == [ANSI.sub("", line).rstrip() for line in expected]
+    assert (screen.row, screen.col, screen.cursor) == (rows, 0, True)
 
 
 @pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
@@ -113,6 +118,23 @@ def test_signal_handler_is_restored_when_the_stream_breaks():
 def test_small_terminal_gets_the_caption_only(monkeypatch):
     monkeypatch.setenv("COLUMNS", "30")
     out = Terminal()
+    mascot.play(out, ["masked: 1 CPF"], seconds=1)
+    assert out.getvalue() == "masked: 1 CPF\n"
+
+
+def test_showcase_falls_back_to_the_small_cat(monkeypatch):
+    for lines, rows in (("40", mascot.SHOWCASE.rows), ("16", mascot.HEADER.rows), ("8", 0)):
+        monkeypatch.setenv("LINES", lines)
+        out = Terminal()
+        mascot.play(out, seconds=1, fps=1, preset=mascot.SHOWCASE)
+        assert out.getvalue().count("\n") == rows
+
+
+def test_terminal_without_block_characters_gets_the_caption_only():
+    class Legacy(Terminal):
+        encoding = "cp1252"
+
+    out = Legacy()
     mascot.play(out, ["masked: 1 CPF"], seconds=1)
     assert out.getvalue() == "masked: 1 CPF\n"
 
