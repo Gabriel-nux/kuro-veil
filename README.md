@@ -11,38 +11,71 @@ CSVs, and SQL dumps before they leave your machine, and puts the original values
 the answer returns. It never opens a network connection.
 
 ```text
- |b\      /i@|
- @!%-@@@@%@x@|
- @.@x....^8^@|
- @Z!8@;.8@8^@|        --
-:\\@;:^!.++eO|      /-@@
-   @!;o@:^+:@\     /@:/-   kuro-veil 0.1.1
-   @|^:..i^:e@\    |.#     masked: 3 CPF | 2 API_KEY | 1 EMAIL
-   @|.!nx^.o:c@\   @.@     100% offline
-   @!...::^+.:O@\  \O.@
-   @.oO^@:!;#O+!r@  @.!+
-   @.o/ 8!nx!....;#  @.O
-  /@.@  @.r^.....^o /@.Z
- /@r.O./@.;:+ic;;c@@e.o.
- i!^^^nZ!+rc:^!^^::.::
+ ▄▄▄     ▄▄
+ ████████▀█            █ ▄▀  █  █  █▀▀▄  ▄▀▀▄       █   █  █▀▀▀  █  █
+  █▄ ██▄▄▄█            █▀▄   █  █  █▀▀▄  █  █  ▀▀▀  ▀▄ ▄▀  █▀▀   █  █
+  ▀███████             ▀  ▀   ▀▀   ▀  ▀   ▀▀          ▀    ▀▀▀▀  ▀  ▀▀▀▀
+   ████████    ██▀     v0.2.0  MASK SECRETS BEFORE THEY LEAVE THIS MACHINE
+   █████████  ██
+   █████████▄  ██▄     ENGINE    :: PYTHON 3.13, NO DEPENDENCIES
+   ███▀███████▄ ██▄    NETWORK   :: ZERO EGRESS (AST-VERIFIED)
+   ██  ████████  ██    DETECTORS :: 24 ACTIVE
+  ▄██  ████████▄▄██    CONFIG    :: DEFAULT
+  ███ ███▀▀▀▀▀▀▀▀▀
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸●╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+╭─ MODULES ────────────────╮ ╭─ CLIPBOARD VEIL ───────────────────────────────────╮
+│ ▸ [01] CLIPBOARD VEIL    │ │ Mask the text you just copied and put the clean    │
+│   [02] LIVE SANITIZER    │ │ version back, ready to paste into a prompt.        │
+│   [03] FILE / DIR SWEEP  │ │ $ kuro-veil --clip                                 │
+│   [04] UNVEIL / RESTORE  │ ├─ SESSION LOG ──────────────────────────────────────┤
+│   [05] AUDIT SCAN        │ │ [14:02:11] CLIP :: 2 API_KEY, 1 CPF                │
+│   [06] MASCOT & DETECTORS│ │ [14:03:40] AUDIT :: CLEAN                          │
+│                          │ │                                                    │
+│                          │ │                                                    │
+╰──────────────────────────╯ ╰────────────────────────────────────────────────────╯
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸●╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+[↑↓/jk] Move  [Enter] Run  [1-6] Quick  [a] Anim Off  [q/Esc] Quit AIR-GAPPED ▅▇▅▂▂
 ```
 
-<!-- Demo GIF: record `kuro-veil mascot`, save it as docs/demo.gif, and replace the block above with
-![kuro-veil masking a log while Kuro watches](docs/demo.gif) -->
+<!-- Demo GIF: record the console, save it as docs/demo.gif, and replace the block above with
+![The kuro-veil console masking the clipboard](docs/demo.gif) -->
 
 ## Quick start
 
 ```sh
 pip install git+https://github.com/Gabriel-nux/kuro-veil
+kuro-veil
+```
+
+That opens the console. Copy some text, press Enter on `CLIPBOARD VEIL`, and paste the clean
+version. Every module shows the command that does the same thing, so scripts are one step away:
+
+```sh
+cat app.log | kuro-veil > clean.log
 kuro-veil prompt.txt -o safe.txt --map prompt.map.json
 kuro-veil restore --map prompt.map.json answer.txt
 ```
 
-Or as a pipe:
+## The console
 
-```sh
-cat app.log | kuro-veil > clean.log
-```
+Run `kuro-veil` with no arguments in a terminal, or `kuro-veil menu` from anywhere.
+
+| Module | What it does |
+|---|---|
+| `[01]` Clipboard veil | Masks the clipboard in place with one Enter |
+| `[02]` Live sanitizer | Masks text pasted into the terminal, without echoing it |
+| `[03]` File / dir sweep | Writes a clean copy of a file or directory, with an optional map |
+| `[04]` Unveil / restore | Puts the originals back, on the clipboard or in a file |
+| `[05]` Audit scan | Lists files, entity types, and counts, and changes nothing |
+| `[06]` Mascot & detectors | Shows Kuro up close and every active detector |
+
+Move with the arrows or `j`/`k`, run with Enter or `1` to `6`, and leave with `q`. Press `a` or
+pass `--no-anim` for a still screen. `kuro-veil menu --no-color` and `NO_COLOR=1` drop the colors.
+
+- It never shows a value it masked: only types, counts, and placeholders.
+- File names and errors lose their escape sequences before they reach the screen.
+- It only opens on a real terminal. With a pipe, or any command-line option other than
+  `--no-anim`, `kuro-veil` behaves as a plain filter.
 
 ## Before and after
 
@@ -114,6 +147,7 @@ See [`tests/test_offline.py`](tests/test_offline.py).
 
 | Command | Effect |
 |---|---|
+| `kuro-veil` | Open the console; with a pipe, sanitize `stdin` |
 | `kuro-veil file.log -o clean.log` | Sanitize one file |
 | `kuro-veil --in-dir logs --out-dir clean --map logs.map.json` | Sanitize a directory with shared placeholders |
 | `kuro-veil --clip` | Sanitize the clipboard in place, ready to paste |
@@ -122,7 +156,7 @@ See [`tests/test_offline.py`](tests/test_offline.py).
 | `kuro-veil --stats < app.log > clean.log` | Print the counts even when not on a terminal |
 | `kuro-veil mascot` | Watch Kuro until Ctrl+C |
 
-`stdout` carries **only** sanitized text. The summary, warnings, and the mascot go to
+Outside the console, `stdout` carries **only** sanitized text. The summary, warnings, and the mascot go to
 `stderr`, and only when it is a terminal. `-q`, `--no-color`, and `NO_COLOR=1` are respected.
 
 > [!WARNING]
@@ -166,10 +200,10 @@ a config turns detection down, kuro-veil says so on `stderr`. Use `--no-config` 
 
 ## Kuro
 
-Kuro is a real animation baked into text: luminance ramp, 3x3 Sobel edges drawn with
-`- | / \`, and 24-bit color. The frames ship as plain Python, so no image library is needed at
-runtime. Add `--animate` to any command to see him move next to the summary, or run
-`kuro-veil mascot`. The cursor and colors are restored on exit, Ctrl+C, and `SIGTERM`.
+Kuro is a real pixel art animation. Each character holds two square pixels in 24-bit color, and
+the background stays transparent on any terminal theme. The frames ship as plain Python, so no
+image library is needed at runtime. Add `--animate` to any command to see him move next to the
+summary, or run `kuro-veil mascot`. The terminal is restored on exit, Ctrl+C, and `SIGTERM`.
 
 ## Limits
 
@@ -179,9 +213,14 @@ runtime. Add `--animate` to any command to see him move next to the summary, or 
   missed. So is one glued to a short flag, as in `mysql -psecret`.
 - A random 11-digit number has about a 1% chance of being a valid CPF, and gets masked.
 - E-mail local parts with `/`, `=`, `?`, `&`, `{`, `|`, or `}` are masked only in part.
-- File names are not sanitized. Files are loaded in memory, at roughly 1 MB per second.
+- File names are masked on screen, but not in the output directory. Files are loaded in memory, at roughly 1 MB per second.
 - `--max-bytes` limits what is read. `restore` can write more than that, since an original
   can be longer than its placeholder and appear many times.
+
+- The console shows text no detector recognized, just like the output file would. A path typed
+  by hand appears as you type it, and is masked once it looks like a secret.
+- The activity meter and the scanner need a font with block and box characters, such as Cascadia
+  Mono, the default of Windows Terminal.
 
 ## Learn more
 

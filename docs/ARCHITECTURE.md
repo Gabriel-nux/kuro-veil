@@ -13,6 +13,8 @@ flowchart LR
     P --> F[--map<br/>owner-only, atomic]
     F --> R[restore<br/>single pass]
     P -. counts .-> E[stderr<br/>summary and mascot]
+    T[tui<br/>interactive console] --> D
+    P -. masked preview .-> T
 ```
 
 | Module | Role | Touches the system |
@@ -24,7 +26,10 @@ flowchart LR
 | `io_safety.py` | Paths, limits, decoding, atomic writes | Files |
 | `win32.py` | Console, clipboard, and file security through `ctypes` | Windows API |
 | `clipboard.py` | Clipboard access; the only module that starts a process | Yes |
-| `mascot.py` | Frame layout and playback | `stderr` |
+| `theme.py` | Gradients, motion, cell widths, and `safe_text` | No |
+| `mascot.py` | Frame layout, playback, and terminal restoration | `stderr` |
+| `keyboard.py` | Non-blocking keys and pasted text | Terminal input |
+| `tui.py` | Console screens; reads and writes through `cli.py` | Terminal |
 | `cli.py` | Arguments, orchestration, error boundary | Yes |
 
 ## Span pipeline
@@ -90,25 +95,55 @@ therefore proportional to the input size.
 Between checking a path and opening it, another process running as the same user could swap a
 directory for a link. That process could already read the same files, so this is out of scope.
 
+- Paths typed in the console follow stricter rules (`typed_path`): no `..`, and no link that
+  leads out of the working directory or, for an absolute path, out of its own directory.
+
 ## Terminal output
 
-`stdout` is reserved for sanitized text. The player writes to `stderr`, redraws only the rows
-that changed, and restores the cursor and colors in `finally`. `SIGTERM`, `SIGHUP`, and
-`SIGBREAK` are turned into the same exit path as Ctrl+C while an animation is running.
+Outside the console, `stdout` is reserved for sanitized text. The player writes to `stderr`,
+redraws only the rows that changed, and restores the cursor and colors in `finally`. `SIGTERM`,
+`SIGHUP`, and `SIGBREAK` are turned into the same exit path as Ctrl+C while an animation is running.
+
+## Console
+
+`cli.py` opens the console for `menu`, `console`, `--no-anim`, or no arguments at all, and only when
+`stdin` and `stdout` are real terminals. On Windows that means a console handle, because
+`isatty()` also accepts `NUL`.
+
+- **Same path as the command line.** Each module fills in the options a command would, then calls
+  `validate`, `mask`, `commit`, `unmask`, or `findings` from `cli.py`. Reading and scanning run in a
+  daemon thread behind the sweep animation; writing happens on the main thread, after it.
+- **Frames.** A frame is a list of rows. Rows that changed go out in one write, between
+  the markers of synchronized update mode, so nothing flickers and a still screen costs nothing. The
+  frame lasts 75 ms and the keyboard is polled every 15 ms inside it.
+- **Outside text.** File names, paths, notes, and errors go through `safe_text`, which drops escape
+  sequences and control characters, and then through the detectors. The order matters: an
+  escape sequence can split a secret in two. The preview is scanned a second time for that reason.
+- **Input.** On Windows, keys come from `ReadConsoleInputW` in batches. `msvcrt.kbhit` copies the
+  whole queue on each call, which makes a long paste quadratic, and `getwch` cannot tell an arrow
+  key from the letter `à`. On POSIX, the terminal is in cbreak mode with suspend turned off.
+- **Pasted text** is never echoed. On a menu, a burst of keys is taken as a paste and
+  discarded, so a log cannot press shortcuts.
+- **Restoration.** The alternate screen, cursor, line wrapping, colors, and `termios` mode are put
+  back in `finally`, whatever ends the console.
 
 ## Mascot pipeline
 
 `tools/bake_mascot.py` runs offline, at development time, and needs Pillow:
 
-1. Composite every frame over black and crop all frames to the same content box.
-2. Average each cell. A character is twice as tall as it is wide, so rows are half the columns.
-3. Compute luma as `0.299 R + 0.587 G + 0.114 B` and the 3x3 Sobel gradient of the cell grid.
-4. Draw strong gradients as `-`, `|`, `/`, or `\`, perpendicular to the gradient. Everything
-   else maps contrast-stretched, sharpened luma to a 21-glyph ramp.
-5. Lift dark colors with a gamma curve that keeps the hue. Cells with enough of the accent color
-   take it unmixed, so the eyes survive the downscale.
-6. Store each unique row once, in color and in plain text, and each frame as a tuple of row
-   indexes.
+1. Flood-fill the dark backdrop from the border. Black fur inside the body is not connected
+   to it, so it stays.
+2. Crop all frames to the same content box, widened to the preset's aspect to keep pixels square.
+3. Grade the colors: dark fur is lifted to a slate blue, the rim light turns cold, and the eyes snap
+   to the brand purples.
+4. Scale down by vote. Each cell takes its most common color, with bright pixels weighing more,
+   because an average would blur the pixel art and lose the thin outline.
+5. Pack two pixels per character with `▀` and `▄`, using the text color for one and the background color
+   for the other. A color is written only when it changes along the row.
+6. Draw the same shape in plain blocks, with the eyes open, for `NO_COLOR`.
+7. Store each unique row once and each frame as a tuple of row indexes.
+
+There are two presets: `HEADER` (20 x 11 characters) and `SHOWCASE` (36 x 21).
 
 ```sh
 pip install "kuro-veil[tools]"

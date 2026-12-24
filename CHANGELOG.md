@@ -3,6 +3,22 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - Unreleased
+
+### Added
+
+- An interactive console. `kuro-veil` with no arguments opens it on a terminal, and so does
+  `kuro-veil menu`. It masks the clipboard, pasted text, files, and directories, restores them from
+  a map, and audits without changing anything. `--no-anim` keeps the screen still.
+- `kuro-veil mascot` shows a larger Kuro when the terminal has room.
+
+### Changed
+
+- With no arguments on a terminal, `kuro-veil` no longer waits for typed text. Use `kuro-veil -`
+  for that. Pipes and options work as before.
+- Kuro is drawn with half blocks in 24-bit color over a transparent background, and as a plain
+  silhouette without color.
+
 ## [0.1.1] - 2026-12-23
 
 Upgrade from 0.1.0: it leaves some secrets in clear text.
