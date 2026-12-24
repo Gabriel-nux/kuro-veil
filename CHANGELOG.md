@@ -11,7 +11,8 @@ project uses [Semantic Versioning](https://semver.org/).
   Kubernetes `name`/`value` pair, `; PWD=` in connection strings, `curl -u user:"two words"`,
   SQL passwords starting with `$`, bearer tokens with JSON escapes, and JSON arrays with the
   comma on the next line.
-- A long run of blanks after a bracketed value no longer takes quadratic time.
+- A long run of blanks after a bracketed value, and many unclosed CDATA sections, no longer
+  take quadratic time.
 - The pre-commit hook scans files whose names look like options, such as `--version`.
 
 ### Fixed

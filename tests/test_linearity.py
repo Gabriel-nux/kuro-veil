@@ -59,6 +59,7 @@ ADVERSARIAL = {
     "distinct elements": "".join(f"<secret{i}>" for i in range(SIZE // 11)),
     "one late closing": "<secret>" * (SIZE // 8 - 1) + "a" * 8 + "</x>",
     "open cdata elements": "<secret><![CDATA[</secret>" * (SIZE // 26),
+    "late cdata": "<secret>" * (SIZE // 8) + "<![CDATA[</secret>",
     "compact lists": '{"pwd":[1]}' * (SIZE // 11),
     "compact strings": '{"pwd":"a"}' * (SIZE // 11),
     "closed headers": "authorization: basic a " * (SIZE // 23),

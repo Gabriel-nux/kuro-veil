@@ -362,12 +362,15 @@ def _find_elements(text: str) -> Iterator[Range]:
     closings: dict[str, list[int]] = {}
     for tag in _CLOSING_TAG.finditer(text):
         closings.setdefault(tag[1], []).append(tag.start())
+    # Indexed once: searching again from every element would read the same text many times.
+    sections = [m.start() for m in re.finditer(r"<!\[CDATA\[", text)]
+    section_ends = [m.start() for m in re.finditer(r"\]\]>", text)]
     position = 0
     while match := _ELEMENT.search(text, position):
         start = position = match.end()
         if not is_sensitive_key(match[1]):
             continue
-        end = _element_end(text, start, closings.get(match[1], []))
+        end = _element_end(start, closings.get(match[1], []), sections, section_ends)
         if end == -1:
             body = _UNTIL_BLANK[""].match(text, start)
             end = body.end() if body else start
@@ -376,18 +379,26 @@ def _find_elements(text: str) -> Iterator[Range]:
             yield start, end
 
 
-def _element_end(text: str, start: int, closings: list[int]) -> int:
-    index = bisect_left(closings, start)
-    while index < len(closings) and closings[index] - start <= _WINDOW:
-        section = text.find("<![CDATA[", start, closings[index])
-        if section == -1:
-            return closings[index]
+def _element_end(
+    start: int, closings: list[int], sections: list[int], section_ends: list[int]
+) -> int:
+    closing = _following(closings, start)
+    while closing is not None and closing - start <= _WINDOW:
+        section = _following(sections, start)
+        if section is None or section > closing:
+            return closing
         # Markup inside CDATA is data, including something that reads like the closing tag.
-        start = text.find("]]>", section, section + _WINDOW)
-        if start == -1:
+        section_end = _following(section_ends, section)
+        if section_end is None or section_end - section > _WINDOW:
             return -1
-        index = bisect_left(closings, start)
+        start = section_end
+        closing = _following(closings, start)
     return -1
+
+
+def _following(offsets: list[int], start: int) -> int | None:
+    index = bisect_left(offsets, start)
+    return offsets[index] if index < len(offsets) else None
 
 
 _SQL_PASSWORD = re.compile(r"(?i)\b(?:identified\s{1,4}by|password)\s{1,4}(?=')")
