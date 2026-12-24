@@ -33,6 +33,8 @@ FULL_COLS, FULL_LINES = 84, 24
 MAX_COLS = 120
 PASTE_KEYS = 3
 QUIET = 0.4
+SETTLE = 0.045
+SILENCE = 0.15
 MAX_PATH = 4096
 PREVIEW_CHARS, PREVIEW_LINES, PREVIEW_MARGIN = 20_000, 200, 4_096
 
@@ -237,7 +239,9 @@ class Console:
 
     def _drain(self) -> None:
         """Forget what is still arriving, so the rest of a paste answers no question."""
-        while self.keys.text():
+        waited = 0.0
+        while waited < SILENCE:
+            waited = 0.0 if self.keys.text() else waited + POLL
             self.sleep(POLL)
         self.keys.clear()
 
@@ -472,11 +476,14 @@ class Console:
 
     def _burst(self) -> str:
         """The rest of a paste. Drawing it bit by bit would show a secret before it matches."""
-        text = ""
-        self.sleep(POLL)
-        while (more := self.keys.typed()) and len(text) <= MAX_PATH:
-            text += more
+        text, waited = "", 0.0
+        while waited < SETTLE and len(text) <= MAX_PATH:
             self.sleep(POLL)
+            more = self.keys.typed()
+            if not more and self.keys.backlog():
+                break
+            text += more
+            waited = 0.0 if more else waited + POLL
         return text
 
     def _confirm_replace(self, title: str, path: Path) -> bool:
@@ -674,7 +681,6 @@ class Console:
 
     def _paste(self, title: str) -> str:
         """Collect pasted text without echoing it."""
-        self.keys.clear()
         text, count, quiet = "", 0, 0
 
         def render() -> list[str]:
@@ -706,6 +712,7 @@ class Console:
             # END may also be a line of the pasted text, so it only counts once input stops.
             quiet = 0 if chunk else quiet + 1
             if quiet * POLL >= QUIET:
+                self.keys.clear()
                 if text.endswith(("\x1a", "\x04")):
                     return keyboard.join(text[:-1])
                 if text == "END\n" or text.endswith("\nEND\n"):

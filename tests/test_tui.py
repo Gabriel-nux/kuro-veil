@@ -36,7 +36,7 @@ class Session:
 
     def __init__(self, *script, cols=100, lines=30, color=True, animate=False):
         self.script, self.now, self.pages = list(script), 0.0, []
-        self.reads, self.last, self.rested = 0, "", True
+        self.reads, self.last, self.pressed = 0, "", 0.0
         self.size = os.terminal_size((cols, lines))
         self.out = io.StringIO()
         self.console = tui.Console(
@@ -66,12 +66,11 @@ class Session:
         ended = "characters" in shown and self.last in ("END\n", "\x1a", "\x04")
         if ended or self.console.keys._pending:
             return ""
-        if self.last == "\r" and not self.rested:
-            self.rested = True  # people pause after Enter; a paste does not
-            return ""
+        if self.last.endswith("\r") and self.now < self.pressed + 0.3:
+            return ""  # people pause after Enter; a paste does not
         assert self.script, f"no keys left on:\n{shown}"
         self.pages.append(shown)
-        self.last, self.rested = self.script.pop(0), False
+        self.last, self.pressed = self.script.pop(0), self.now
         return self.last
 
     def run(self):
@@ -170,7 +169,7 @@ def test_keys_are_answered_within_one_poll():
 
 @pytest.mark.parametrize("pasted", [["1" * 40], ["12345"], ["1" * 9, "1", "11"]])
 def test_text_pasted_on_the_home_screen_presses_nothing(board, pasted):
-    session = Session(*pasted, "", "q").run()
+    session = Session(*pasted, *[""] * 12, "q").run()
     assert board == [TEXT]
     assert "pasted text ignored" in session.console.history[-1]
 
@@ -236,14 +235,15 @@ def test_file_that_appears_during_the_work_is_kept(tmp_path, monkeypatch, folder
 def test_paste_with_enter_cannot_consent_to_a_replacement(tmp_path):
     (tmp_path / "in.log").write_text(TEXT)
     (tmp_path / "out.log").write_text("mine")
-    session = Session("3", *"in.log", "\r", "out.log\r\ry", "", "\r", "\x1b", "q").run()
+    pasted = ["out.log\r\ry", "", "", "", "y", "\r"]
+    session = Session("3", *"in.log", "\r", *pasted, "\r", "\x1b", "q").run()
     assert session.saw("[y] Replace")
     assert (tmp_path / "out.log").read_text() == "mine"
 
 
 def test_too_long_paste_does_not_accept_the_default(tmp_path):
     (tmp_path / "in.log").write_text(TEXT)
-    Session("3", *"in.log", "\r", "x" * 9_000 + "\r\r\r", "", "\x1b", "q").run()
+    Session("3", *"in.log", "\r", "x" * 9_000 + "\r\r\r", "\x1b", "q").run()
     assert [path.name for path in tmp_path.iterdir()] == ["in.log"]
 
 
@@ -271,14 +271,14 @@ def test_custom_rules_also_mask_names_and_previews(board, tmp_path):
 
 
 def test_pasted_secret_is_never_drawn_in_parts():
-    session = Session("5", s.LLM_KEY[:20], s.LLM_KEY[20:], "\r", "\x1b", "q").run()
+    session = Session("5", s.LLM_KEY[:20], "", "", s.LLM_KEY[20:], "\r", "\x1b", "q").run()
     written = theme.strip_ansi(session.out.getvalue())
     assert s.LLM_KEY[:12] not in written
     assert session.saw("[API_KEY_1]")
 
 
 def test_endless_path_is_refused():
-    session = Session("5", "x" * 200_000, "", "", "\x1b", "q").run()
+    session = Session("5", "x" * 200_000 + "\r", "\x1b", "q").run()
     assert "the path is too long" in theme.strip_ansi(session.out.getvalue())
 
 
@@ -287,6 +287,11 @@ def test_live_sanitizer_masks_hidden_input(board, ending):
     session = Session("2", TEXT, ending, "c", "\r", "q").run()
     assert session.saw(f"{len(TEXT)} characters, 4 lines")
     assert board[-1] == "cpf [CPF_1]\nkey [API_KEY_1]\nmail [EMAIL_1]\nurl [DB_URL_1]\n"
+
+
+def test_keys_waiting_when_the_live_sanitizer_opens_are_kept(board):
+    Session("2ab", "c\n", "END\n", "c", "\r", "q").run()
+    assert board[-1] == "abc\n"
 
 
 def test_end_inside_a_paste_does_not_cut_it(board):

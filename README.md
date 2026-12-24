@@ -219,6 +219,8 @@ summary, or run `kuro-veil mascot`. The terminal is restored on exit, Ctrl+C, an
 
 - The console shows text no detector recognized, just like the output file would. A path typed
   by hand appears as you type it, and is masked once it looks like a secret.
+- The end of a paste is recognized by a pause. If a slow connection stalls for 0.4 s right after a
+  line that says `END`, the live sanitizer stops there. Compare the character count, or use a file.
 - The activity meter and the scanner need a font with block and box characters, such as Cascadia
   Mono, the default of Windows Terminal.
 

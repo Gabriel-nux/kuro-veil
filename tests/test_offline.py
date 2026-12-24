@@ -83,7 +83,7 @@ assert main(["restore", "--map", {str(saved)!r}, {str(clean)!r}]) == 0
 assert main(["mascot"]) == 0
 import io, os
 from kuro_veil import keyboard, tui
-typed = iter(["6", "\\t", "q", "5", *{str(source)!r}, "\\r", "", "\\r", "q"])
+typed = iter(["6", "\\t", "q", "5", *{str(source)!r}, "\\r", *[""] * 12, "\\r", "q"])
 def read():
     sweeping = any("VEIL SWEEP" in line for line in console._shown)
     return [] if sweeping or keys._pending else [next(typed)]
