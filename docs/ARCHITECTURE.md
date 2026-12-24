@@ -21,13 +21,21 @@ flowchart LR
 |---|---|---|
 | `validators.py` | Checksums and address parsing | No |
 | `detectors.py` | Patterns and scanners that yield `(start, end)` | No |
+| `strict_pii.py` | Detectors that need context, only for `--strict-pii` | No |
 | `sanitizer.py` | Span merging, placeholders, `restore`, map format | No |
 | `config.py` | Schema validation and regex cost analysis | No |
 | `io_safety.py` | Paths, limits, decoding, atomic writes | Files |
 | `win32.py` | Console, clipboard, and file security through `ctypes` | Windows API |
-| `clipboard.py` | Clipboard access; the only module that starts a process | Yes |
+| `processes.py` | The only module that starts a process | Yes |
+| `clipboard.py` | Clipboard access | Yes |
+| `private_state.py` | Vaults and Guard records, in a folder of the user | Files |
+| `guard.py` | Decides whether a prompt, a read, a search, or a command may go on | Reads files |
+| `powershell.py` | Reads plain PowerShell lines and refuses the rest | No |
+| `guard_hook.py` | One hook event from `stdin` to an exit code | `stdin`, `stderr` |
+| `guard_setup.py` | Adds, tests, and removes the hook entries | Settings file |
 | `theme.py` | Gradients, motion, cell widths, and `safe_text` | No |
 | `mascot.py` | Frame layout, playback, and terminal restoration | `stderr` |
+| `duo.py` | Half-block animation shown while the Guard is on | No |
 | `keyboard.py` | Non-blocking keys and pasted text | Terminal input |
 | `tui.py` | Console screens; reads and writes through `cli.py` | Terminal |
 | `cli.py` | Arguments, orchestration, error boundary | Yes |
@@ -57,10 +65,25 @@ Python's `re` backtracks, so linearity comes from how the patterns are written:
 - A left boundary lets each run of characters start a match only once.
 - Quantifiers never compete for the same characters.
 - Key/value pairs and PEM blocks use a cursor that only moves forward.
+- What many starts share, such as the end of a long word, is looked up once and not from each of them.
 
 Tests run every built-in detector over dozens of hostile 50 KB inputs with a 50 ms budget.
 Shared CI runners get 250 ms, so a second test compares 50 KB with 200 KB and fails when a
 detector that takes over 10 ms grows faster than its input.
+
+Two habits keep the cost low without changing a result:
+
+- Before a costly scan, a cheap search looks for something the pattern cannot do without, such as `@`
+  or a field name.
+- A pattern starts with the characters it needs and only then looks at what precedes them, because the
+  engine jumps to a literal but tries a lookbehind at every offset. Case is folded once per text.
+
+The criterion for the whole engine, for each of those inputs and in both modes, is a 95th percentile
+under 40 ms on a developer machine, and no detector whose time grows with the square of the size. A
+single run can go over 40 ms when the machine is busy, so a report of these times always shows the
+maximum as well. The test in the suite uses the fastest of up to ten runs, because other programs can
+only slow a run down. It takes the inputs as they are and after a line with every clue, which leaves
+nothing to skip.
 
 Custom patterns are parsed before they are compiled. The analyzer multiplies backtracking
 paths through the pattern and rejects anything above 2,000 steps per start offset, along with
@@ -100,6 +123,49 @@ directory for a link. That process could already read the same files, so this is
   its last component is checked.
 - The console asks before replacing a file. Without that consent, writes use the operation that
   fails if the target appeared meanwhile. The clipboard is compared again right before it changes.
+
+## Guard
+
+The hook reads one JSON event of at most 2 MiB from `stdin`. It exits with `0` only if the event is
+known, complete, and clean. Findings, malformed events, missing fields, limits, its own 8-second
+deadline, and any exception all exit with `2`. `stdout` stays empty, and `stderr` gets one of two
+fixed sentences, for a finding or for what could not be checked, so neither the input nor a path can
+leak through it.
+
+- **Views.** A text is scanned as it is, without control and format characters, with escapes decoded,
+  with quotes and line breaks joined, and with spaced characters joined. Placeholders of a clean copy
+  pass, and anything glued to them is still judged.
+- **Reads.** The path is resolved and has to stay inside the project or a `--root`. Links, junctions,
+  devices, network paths, and alternate data streams are refused. The identity of the file is compared
+  before and after reading. A private map is refused by name, by folder, and by content.
+- **Searches.** Names and counts show no line of a file, so only the pattern and the path are checked.
+  For lines, every file below the path is checked first, ignored and hidden ones included, because a
+  glob brings those back. Only a glob that is a plain name, such as `*.py`, narrows that down. `.git`
+  is left out as the client does, unless the glob matches it. Too many files, too many bytes, a link,
+  or a binary refuse the search.
+- **Commands.** The line is split by a small lexer that knows quotes, pipes, and redirections, and is
+  never run. Expansions, substitutions, interpreters with inline code, and unknown options that take
+  a file are refused. Files named in the command are checked like a `Read`.
+- **PowerShell.** The other way around: a fixed list of commands, their usual aliases in any case, and
+  parameters spelled in full. Every word is given to the parameter the shell would give it to, and
+  what a parameter takes as a path is checked. Variables, expressions, blocks, wildcards for a file
+  that is read, and drives such as `Env:` are refused.
+- **Setup.** `turn_on` merges two entries into the settings, compares the file with what it read, writes
+  it atomically, reads it back, and runs the hook with a clean and a blocked event. Any failure puts
+  the original bytes back. `turn_off` and the uninstaller remove only those entries.
+- **State.** `READY` comes from the entries and the test. `PARTIAL` and `VERIFIED` need a receipt from
+  a real session, one for prompts and one for each tool. The test uses its own session name and leaves
+  no receipt. Entries of an earlier version cover fewer tools and show as `FAILED` until turned on again.
+
+A hook of this kind decides before a tool runs. The contract has no way to hold back what a tool has
+already returned, so the output of programs is out of reach.
+
+The entries start `kuro-veil hook guard`. They use `args`, so no shell parses them, and
+`onFailure: "block"`, so a missing program or a timeout blocks too. The settings of the project
+(`.kuroveil.yaml`) are ignored: a repository must not be able to weaken the check.
+
+A vault is a map in a private folder of the user. `--vault` loads it, goes on with the same numbers,
+and saves it before the output. If either fails, the previous vault comes back and nothing is sent.
 
 ## Terminal output
 
@@ -161,7 +227,26 @@ pip install -e ".[tools]"
 python tools/bake_mascot.py path/to/mascot.gif --export-gif --export-ico
 ```
 
+
 `--export-gif` draws the animation of the README off screen, and `--export-ico` makes the icon.
+
+## Duo pipeline
+
+`tools/draw_duo.py` draws Kuro and the fox from shapes written in the file. It reads no picture. ASCII
+shading turns a small figure into noise, so this one is pixel art with flat colors:
+
+1. Each part (tail, body, legs, head) is painted on a canvas 12 times finer than the pixels.
+2. A pixel takes the ink that covers most of it. Colors are never mixed, so the edges stay sharp.
+3. The part gets a rim one pixel wide: light above, darker below, and a softer line over other parts.
+4. Eyes, noses, and the padlock are set pixel by pixel, with a version for each size.
+
+`duo.py` puts two pixels in each character: `▀` in the color of the upper one over the color of the lower
+one. Without color, the bright inks alone pick between a space, `▀`, `▄`, and `█`, which every console
+code page has. There are 16 frames of 0.15 seconds, in 30 x 10, 48 x 16, and 80 x 26 characters.
+
+```sh
+python tools/draw_duo.py --export-gif duo.gif
+```
 
 ## Windows installer
 
@@ -181,6 +266,8 @@ icon, the licenses, and a SHA-256 manifest, and packs that with `install_kuro_ve
   the user profile, so a map saved by name does not land in the program folder. A shortcut with the
   same name that was already there is left alone.
 - **Uninstalling** removes only what the setup recorded as added, in its entry in the list of apps.
+  Whatever may be refused is read first. After the first removal a failure becomes a note and the rest
+  goes on, so running it again finishes the job, or finds nothing to do and ends with status 0.
   Anything else found in the folder is kept and reported. The uninstaller cannot delete itself while it
   runs, so it moves to the temporary folder, where the next setup removes it.
 - No network module is packed into any of the executables.

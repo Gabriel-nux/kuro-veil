@@ -14,17 +14,34 @@ project uses [Semantic Versioning](https://semver.org/).
   checks every file against its SHA-256, adds shortcuts and a `PATH` entry, and undoes everything if
   any step fails.
 - `kuro-veil mascot` shows the largest Kuro that fits, up to 84 x 40 characters.
+- `--strict-pii` also masks Pix keys, phone numbers, Brazilian ID cards, driving licenses, and postal
+  codes, street addresses, and full names. It is off by default.
+- The Guard: a hook that blocks prompts, file reads, searches, and Bash and PowerShell commands with
+  sensitive data before a coding session sends or runs them. Turn it on with `g` in the console or
+  `kuro-veil guard on`. Coverage is partial: the output of commands and other tools are not checked.
+- `--vault NAME` keeps the originals of a whole task in a private map, for `kuro-veil` and
+  `kuro-veil restore`. `kuro-veil vault` lists and deletes them.
 
 ### Changed
 
 - With no arguments on a terminal, `kuro-veil` no longer waits for typed text. Use `kuro-veil -`
   for that. Pipes and options work as before.
-- `menu` and `console` are commands now, so a file with one of those names needs a path, as in
-  `kuro-veil ./menu`.
+- `menu`, `console`, `guard`, `hook`, and `vault` are commands now, so a file with one of those names
+  needs a path, as in `kuro-veil ./menu`.
+- Scanning is faster, with the same results. For the slowest 50 KB test inputs, 95% of the runs take
+  under 40 ms on a developer machine.
+- Uninstalling turns the Guard off first, and says so if private maps stay behind.
+- Uninstalling goes on to the end when a folder of the Start menu or the Desktop is missing, and never
+  says that nothing was changed after removing something. Doing it again is harmless.
+- While the Guard is on, Kuro has company: a fox, drawn with half blocks in 24-bit color.
 - Kuro is drawn in ASCII at 24 frames per second, with directional outlines and 24-bit color over a
   transparent background. Without color, the characters are the same.
 - While the console or an animation is on screen, the Windows console uses UTF-8. The previous code
   pages and window title come back at the end.
+
+### Fixed
+
+- A long run of glued JWT openings or `-u=` flags took time that grew with the square of its length.
 
 ## [0.1.1] - 2026-12-23
 

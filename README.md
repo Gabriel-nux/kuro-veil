@@ -105,6 +105,8 @@ Run `kuro-veil` with no arguments in a terminal, or `kuro-veil menu` from anywhe
 Move with the arrows or `j`/`k`, run with Enter or `1` to `6`, and leave with `q`. Press `a` or
 pass `--no-anim` for a still screen. `kuro-veil menu --no-color` and `NO_COLOR=1` drop the colors.
 
+Press `g` for the [Guard](#guard). Its state stays in the top right corner of every screen.
+
 - It never shows a value it masked: only types, counts, and placeholders.
 - File names and errors lose their escape sequences before they reach the screen.
 - It only opens on a real terminal. With a pipe, or any command-line option other than
@@ -164,6 +166,71 @@ reads it. If the input already contains something like `[EMAIL_1]`, that number 
 - **Fails closed.** On any error nothing is written to `stdout`, and the message never
   contains the text being processed.
 
+## Personal data: `--strict-pii`
+
+Off by default, because these need context and can be wrong more often:
+
+| Covers | Placeholder | What it needs |
+|---|---|---|
+| Pix keys, including random ones | `PIX_KEY` | The word Pix next to the key. A bare UUID stays |
+| Brazilian and international phone numbers | `PHONE` | A valid area code or country prefix, and a phone shape or a field name |
+| Brazilian ID cards | `RG` | The field name |
+| Brazilian driving licenses | `CNH` | The field name and both check digits |
+| Brazilian postal codes | `CEP` | The field name |
+| Street addresses | `ADDRESS` | A street qualifier, a name, and a number |
+| Full names | `NAME` | A field such as `nome completo`, `titular`, or `full name` |
+
+Everything the default mode masks stays masked. The console and the Guard never turn it on by
+themselves.
+
+## Guard
+
+The Guard blocks sensitive data **before** a coding session sends it. It is a hook for command-line
+clients that read `hooks` from a settings file, and it runs on this machine for every event:
+
+| Event | Checked | Blocked |
+|---|---|---|
+| Prompt | The whole text and every `@file` in it | Anything a detector finds |
+| `Read` | The path and the file | Findings, private maps, links, files outside the project, binaries, PDFs, over 1 MiB |
+| `Grep` | The pattern, the path, and, if lines are to be shown, every file they could come from | The same as `Read`, and searches over more than 500 files or 2 MiB |
+| `Bash` | The command, as text; it is never run | Findings, files that hold them, and anything that cannot be judged |
+| `PowerShell` | The same, for a list of plain commands such as `Get-Content`, `Select-String`, and `git` | The same, and every other command, variable, or expression |
+
+Press `g` in the console, or run:
+
+```sh
+kuro-veil guard on              # this folder; --scope user covers every project
+kuro-veil guard                 # OFF, READY, PARTIAL, VERIFIED, or FAILED
+kuro-veil guard off
+```
+
+Turning it on adds two entries to the settings file you see on the screen, keeps the rest, tests the
+hook, and undoes everything if a step fails. `READY` means configured and tested here. `PARTIAL`
+means that a real session has delivered some of the events above, and lists the ones still to be seen.
+`VERIFIED` means that it has delivered all of them, not that everything a session does is covered.
+
+A refusal says which of two things happened: something was found, or not all of it could be checked.
+In the second case, a plainer command, a narrower path, or a glob such as `*.py` is often enough.
+
+When something is blocked, mask it and send the clean version. An interactive client puts the blocked
+text back in its input box, so clear the box before you paste. `--vault` keeps the originals of a whole
+task in one private map, outside the project and out of reach for the session:
+
+```sh
+kuro-veil --clip --vault session            # or press v on the Guard screen
+kuro-veil restore --clip --vault session    # the answer, with the originals back
+kuro-veil vault --delete session
+```
+
+The Guard and the vaults keep their files in `%LOCALAPPDATA%\KuroVeil-state` on Windows. See
+[what is in it and when it goes away](SECURITY.md#private-folder).
+
+> [!IMPORTANT]
+> Coverage is partial. Only the events above are checked, and only before they happen. What a command
+> or a program prints, the names of files, pasted images, and any other tool of the client go through.
+> The client also keeps its own history, and a prompt that was blocked can stay in it. This is a
+> safety net for mistakes, not a sandbox. See [Limits](#limits).
+
 ## 100% offline guarantee
 
 This is tested, not promised:
@@ -185,6 +252,10 @@ See [`tests/test_offline.py`](tests/test_offline.py).
 | `kuro-veil --in-dir logs --out-dir clean --map logs.map.json` | Sanitize a directory with shared placeholders |
 | `kuro-veil --clip` | Sanitize the clipboard in place, ready to paste |
 | `kuro-veil restore --clip --map m.map.json` | Restore the clipboard in place |
+| `kuro-veil --strict-pii file.txt` | Also mask names, addresses, phones, and other personal data |
+| `kuro-veil --vault task file.txt` | Keep the originals in a private map shared by a whole task |
+| `kuro-veil restore --vault task answer.txt` | Restore from that private map |
+| `kuro-veil guard [on\|off\|status]` | Control the [Guard](#guard) |
 | `kuro-veil --check .env src/settings.py` | Report `file:line: LABEL`, write nothing |
 | `kuro-veil --stats < app.log > clean.log` | Print the counts even when not on a terminal |
 | `kuro-veil mascot` | Watch Kuro until Ctrl+C |
@@ -240,10 +311,15 @@ per second. The background stays transparent, and `NO_COLOR=1` keeps the same ch
 ship as plain Python, so no image library is needed at runtime. Add `--animate` to any command to see him move next to the
 summary, or run `kuro-veil mascot`. The terminal is restored on exit, Ctrl+C, and `SIGTERM`.
 
+While the Guard is on, Kuro and a fox toss a padlock on its screen, and on the home screen from 120
+columns. They are pixel art made of half blocks, in three sizes up to 80 x 26. With `NO_COLOR=1` only
+the outline and the bright parts are drawn.
+
 ## Limits
 
-- Detection is pattern based. Names, street addresses, phone numbers, and secrets with no
-  known format and no telling key next to them are **not** found. Add rules, and review the output.
+- Detection is pattern based. Names, street addresses, and phone numbers are only looked for with
+  `--strict-pii`, and only in the forms listed above. Secrets with no known format and no telling key
+  next to them are **not** found. Add rules, and review the output.
 - CSV and SQL are scanned as text. A password in a bare column, with no key beside it, is
   missed. So is one glued to a short flag, as in `mysql -psecret`.
 - A random 11-digit number has about a 1% chance of being a valid CPF, and gets masked.
@@ -252,10 +328,26 @@ summary, or run `kuro-veil mascot`. The terminal is restored on exit, Ctrl+C, an
 - `--max-bytes` limits what is read. `restore` can write more than that, since an original
   can be longer than its placeholder and appear many times.
 
+- The Guard sees through spacing, control characters, common escapes, and values split by quotes, but
+  not through encryption, base64, or look-alike letters. It blocks what it cannot judge, so some
+  harmless commands need another form.
+- Images cannot be judged. The Guard blocks a prompt or a `Read` that names one, but a picture pasted
+  straight into the client is not checked.
+- The Guard checks a file before the client opens it. A program that changes the file in between wins.
+- Every event starts the program once: about 0.7 to 0.9 seconds with the executable on a desktop
+  machine. The first run of a new copy takes 3 to 4 seconds, or about 10 when the antivirus takes longer
+  to look at it.
+- A client older than 2.1.295 goes on if the hook cannot start. Interactive sessions only run hooks in
+  a folder you trust. Anything that can edit the settings can turn the Guard off.
+- A blocked prompt is not sent, but the client may keep it in its own history on this machine.
+
 - The console shows text no detector recognized, just like the output file would. A path typed
   by hand appears as you type it, and is masked once it looks like a secret.
 - The end of a paste is recognized by a pause. If a slow connection stalls for 0.4 s right after a
   line that says `END`, the live sanitizer stops there. Compare the character count, or use a file.
+- In a Command Prompt on an old code page, such as 850, accents that come through a pipe look wrong on
+  the screen. The bytes are the ones that came in, so a file written with `>` is right. Run
+  `chcp 65001` first to see them well.
 - The console needs a font with block and box characters, such as Consolas or Cascadia Mono. Lucida
   Console lacks the rounded corners.
 - The Windows executables carry PyYAML, so `.kuroveil.yaml` works without installing anything. They

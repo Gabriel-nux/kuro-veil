@@ -3,10 +3,11 @@ import re
 import pytest
 from conftest import ROOT
 
-from kuro_veil import cli
+from kuro_veil import cli, guard_hook
 from kuro_veil.config import parse_config
 from kuro_veil.detectors import LABELS
 from kuro_veil.sanitizer import Sanitizer
+from kuro_veil.strict_pii import STRICT_LABELS
 
 README = (ROOT / "README.md").read_text("utf-8")
 
@@ -28,6 +29,27 @@ def test_before_and_after_example_is_real(tmp_path, capfdbinary):
 def test_every_label_is_documented():
     documented = re.findall(r"^\| `([A-Z_]+)` \|", README, flags=re.MULTILINE)
     assert sorted(documented) == sorted(LABELS)
+
+
+def test_every_strict_label_is_documented():
+    section = README.split("## Personal data: `--strict-pii`")[1].split("\n## ")[0]
+    assert sorted(re.findall(r"\| `([A-Z_]+)` \|", section)) == sorted(STRICT_LABELS)
+
+
+def test_every_event_of_the_guard_is_documented():
+    section = README.split("## Guard")[1].split("\n## ")[0]
+    assert re.findall(r"^\| `(\w+)` \|", section, flags=re.MULTILINE) == sorted(
+        guard_hook.TOOLS, key=("Read", "Grep", "Bash", "PowerShell").index
+    )
+
+
+def test_commands_in_the_readme_exist():
+    names = set(re.findall(r"kuro-veil (guard|vault|restore|mascot|menu)\b", README))
+    assert names == {"guard", "vault", "restore", "mascot", "menu"}
+    for name in sorted(names - {"menu"}):
+        with pytest.raises(SystemExit) as finished:
+            cli.main([name, "--help"])
+        assert finished.value.code == 0
 
 
 @pytest.mark.parametrize(
