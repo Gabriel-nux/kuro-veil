@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, TextIO
 
-from . import __version__, cli, io_safety, keyboard, mascot, theme
+from . import __version__, cli, duo, guard_setup, io_safety, keyboard, mascot, theme
 from .config import CONFIG_NAME, Config
 from .detectors import BUILTIN, LABELS
 from .errors import KuroVeilError
@@ -31,6 +31,8 @@ POLL = 0.015
 SWEEP = 0.25
 FULL_COLS, FULL_LINES = 84, 24
 WIDE_COLS, WIDE_LINES = 96, 28
+GUARD_EVERY = 1.0
+VAULT = "session"
 MAX_COLS = 120
 PASTE_KEYS = 3
 QUIET = 0.4
@@ -120,7 +122,19 @@ MODULES = (
     ),
 )
 
+GUARD_COLORS = {
+    guard_setup.OFF: theme.MUTED,
+    guard_setup.READY: theme.AMBER,
+    guard_setup.PARTIAL: theme.AMBER,
+    guard_setup.VERIFIED: theme.GREEN,
+    guard_setup.FAILED: theme.CORAL,
+}
+GUARD_SCOPES = (("1", "folder", "THIS FOLDER"), ("2", "user", "ALL PROJECTS"))
+
 _HINT = re.compile(r"\[[^\]]+\]")
+
+
+_TAG = re.compile(r"\[[A-Z][A-Z0-9_]*\]")
 
 
 class _Back(Exception):
@@ -159,6 +173,8 @@ class Console:
         self._started = clock()
         self._shown: list[str] = []
         self._shown_size: tuple[int, int] = (0, 0)
+        self._guards: dict[str, guard_setup.Status] = {}
+        self._guards_read = 0.0
         self._actions = (
             self.clipboard,
             self.live,
@@ -322,10 +338,42 @@ class Console:
             for name, value, shade in rows
         ]
 
+    def guards(self) -> dict[str, guard_setup.Status]:
+        """The state of every scope, read again each second: a session changes it from outside."""
+        now = self.clock()
+        if not self._guards or now - self._guards_read >= GUARD_EVERY:
+            self._guards = {scope: self._look(scope) for _, scope, _ in GUARD_SCOPES}
+            self._guards_read = now
+        return self._guards
+
+    def _look(self, scope: str) -> guard_setup.Status:
+        try:
+            return guard_setup.status(guard_setup.settings_path(scope))
+        except (OSError, ValueError, KuroVeilError):
+            return guard_setup.Status(guard_setup.FAILED, "the settings cannot be read")
+
+    def guard_state(self) -> str:
+        return guard_setup.overall(self.guards().values()).state
+
+    def _cornered(self, line: str, key: str = "") -> str:
+        """The line with the state of the Guard at the right end, if there is room for both."""
+        state = self.guard_state()
+        badge = f"{key}GUARD {state}"
+        room = self.cols - len(badge) - 1
+        if room < theme.width(line.rstrip()):
+            return line
+        return f"{theme.fit(line, room)} {self.theme.paint(badge, GUARD_COLORS[state])}"
+
+    def _partners(self, preset: mascot.Preset) -> list[str]:
+        """Still poses in turn. Without animation, the one where both sit together."""
+        pose = duo.pose(self.tick * TICK) if self.animate else len(preset.frames) - 1
+        return preset.frame(pose, self.theme.color)
+
     def home(self) -> list[str]:
         size = self.size()
         full = size.columns >= FULL_COLS and size.lines >= FULL_LINES
-        return self._full() if full else self._compact()
+        first, *rest = self._full() if full else self._compact()
+        return [self._cornered(first, "[g] "), *rest]
 
     def _full(self) -> list[str]:
         cols, tick, paint = self.cols, self.tick, self.theme.paint
@@ -341,9 +389,14 @@ class Console:
         above = (preset.rows - len(side)) // 2
         side = [*[""] * above, *side, *[""] * (preset.rows - len(side) - above)]
         header = [
-            theme.fit(line, preset.cols + 3) + text
-            for line, text in zip(cat, side, strict=True)
+            theme.fit(line, preset.cols + 3) + text for line, text in zip(cat, side, strict=True)
         ]
+        beside = preset.cols + 3 + len(WORDMARK[0])
+        on = self.guard_state() not in (guard_setup.OFF, guard_setup.FAILED)
+        if on and cols - beside > duo.SMALL.cols and len(header) > duo.SMALL.rows + 2:
+            place = cols - duo.SMALL.cols
+            for row, line in enumerate(self._partners(duo.SMALL), start=2):
+                header[row] = theme.fit(header[row], place) + line
 
         left, inner = 28, min(self.rows - len(header) - 5, 12)
         right = cols - left - 1
@@ -402,7 +455,7 @@ class Console:
         """A title, a window of body lines, and the key hints on the last row."""
         room = max(0, self.rows - 5)
         lines = [
-            self.theme.wave(f"KURO-VEIL :: {title}", self.tick),
+            self._cornered(self.theme.wave(f"KURO-VEIL :: {title}", self.tick)),
             self.theme.scanner(self.cols, 2 * self.tick),
             "",
             *body[:room],
@@ -573,7 +626,8 @@ class Console:
 
     def _entities(self, job: Job) -> list[str]:
         samples: dict[str, str] = {}
-        for tag in job.sanitizer.mapping:
+        issued = {tag for result in job.results for tag in _TAG.findall(result.text)}
+        for tag in filter(issued.__contains__, job.sanitizer.mapping):
             samples.setdefault(tag[1:-1].rpartition("_")[0], tag)
         rows = [
             (self.theme.label(label), str(hits), self.theme.tags(samples[label]))
@@ -609,7 +663,8 @@ class Console:
     def _mask(self, options: Any, text: str | None = None) -> Job:
         cli.validate(options)
         config = self._refresh_config(options)
-        sanitizer = Sanitizer(config.detectors, config.allow)
+        sanitizer = cli.new_sanitizer(options, config)
+        cli.open_vault(options, sanitizer)
         started = time.perf_counter()
         if text is None:
             results = cli.mask(options, sanitizer)
@@ -832,6 +887,104 @@ class Console:
         ]
         self.show(title, body, "[Enter/b] Back")
 
+    def _wrapped(self, value: object, color: theme.RGB) -> list[str]:
+        shown, room = self.display(value), max(20, self.cols - 6)
+        return [
+            "    " + self.theme.paint(shown[at : at + room], color)
+            for at in range(0, len(shown), room)
+        ]
+
+    def guard(self) -> None:
+        title = "GUARD"
+
+        def render() -> list[str]:
+            body = []
+            for key, scope, name in GUARD_SCOPES:
+                found = self.guards()[scope]
+                state = self.theme.paint(found.state, GUARD_COLORS[found.state])
+                body += [
+                    f"{self._hints(f'[{key}]')} {name:<12}  {state}",
+                    f"    {found.detail}",
+                    *self._wrapped(guard_setup.settings_path(scope), theme.SLATE),
+                ]
+            body += [
+                "",
+                "While it is on, a prompt, a file to read, a search, or a shell command is",
+                "blocked if a detector finds something in it, or if it cannot be checked.",
+                "Coverage is partial: what commands print, pasted images, and any other tool",
+                "of the client go through.",
+                "",
+                self._hints("[v] Veil the clipboard for a session. The originals stay here."),
+                "",
+            ]
+            preset = mascot.largest(duo.PRESETS, self.cols, self.rows - 5 - len(body))
+            if preset:
+                body += self._partners(preset)
+            return self._page(title, body, "[1/2] Turn on or off  [v] Veil clipboard  [q] Back")
+
+        while True:
+            key = self.key(render)
+            if key in ("enter", "b", "q", "esc"):
+                return
+            if key == "v":
+                self._veil_for_session()
+            for choice, scope, name in GUARD_SCOPES:
+                if key == choice:
+                    self._switch(title, scope, name)
+
+    def _switch(self, title: str, scope: str, name: str) -> None:
+        """Turn the Guard on or off, after showing exactly which file changes."""
+        path, found = guard_setup.settings_path(scope), self._look(scope)
+        state = self.theme.paint(found.state, GUARD_COLORS[found.state])
+        body = [f"{name}: {state}", *self._wrapped(path, theme.AMBER), ""]
+        if found.state == guard_setup.OFF:
+            hints, accept = "[y] Turn on  ", "y"
+            body += [
+                "Two entries are added to this file: one for prompts, and one for the",
+                "tools Read, Bash, Grep, and PowerShell. Nothing else changes in it. A",
+                "private backup is kept until the Guard is turned off, and the change is",
+                "undone if the Guard does not pass its test.",
+            ]
+        elif found.state == guard_setup.FAILED:
+            hints, accept = "[y] Turn on again  [r] Remove  ", "yr"
+            body += [found.detail]
+        else:
+            hints, accept = "[r] Turn off  ", "r"
+            body += ["Only the entries added by Kuro Veil are removed."]
+        with suppress(_Back):
+            key = self.show(title, body, f"{hints}[Esc] Cancel", accept)
+            work = guard_setup.turn_on if key == "y" else guard_setup.turn_off
+            self.draw(self._page(title, [*body, "", "Working..."], ""))
+            # Not in a daemon thread: Ctrl+C has to undo a change that is halfway.
+            self.attempt(title, "GUARD", lambda: work(path), sweep=False)
+            self.log("GUARD", f"{name.lower()} {'on' if key == 'y' else 'off'}")
+        self._guards = {}
+
+    def _veil_for_session(self) -> None:
+        """Mask the clipboard, keeping the originals where a session cannot read them."""
+        title, options = "GUARD", cli.sanitize_options(clip=True, vault=VAULT, quiet=True)
+        with suppress(_Back):
+            job = self.attempt(title, "VEIL", lambda: self._mask(options))
+
+            def commit() -> None:
+                self._unchanged(job.results[0].document.text)
+                cli.commit(job.results, options, job.sanitizer)
+
+            note = "Nothing to mask. The clipboard was left as it was."
+            if job.counts:
+                self.attempt(title, "VEIL", commit, sweep=False)
+                note = "The clean text is on the clipboard, ready to paste into the session."
+            self.log("VEIL", summarize(job.counts))
+            body = [
+                self.theme.paint(note, theme.GREEN),
+                "To restore an answer on this machine, copy it and run:",
+                self._command(f"kuro-veil restore --vault {VAULT} --clip"),
+                "",
+                *self._entities(job),
+                *self._preview(job.results[0].text),
+            ]
+            self.show(title, body, "[Enter/b] Back")
+
     def gallery(self) -> None:
         title, matrix, speed, paused, phase, last = MODULES[5].title, False, 1.0, False, 0.0, 0.0
 
@@ -905,6 +1058,9 @@ class Console:
             key = self.key(self.home)
             if key in ("q", "esc"):
                 return
+            if key == "g":
+                self.guard()
+                continue
             if key in ("up", "k", "down", "j"):
                 self.selected += 1 if key in ("down", "j") else -1
                 self.selected %= len(MODULES)

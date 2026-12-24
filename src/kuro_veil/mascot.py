@@ -31,8 +31,10 @@ class Preset:
         rows: int,
         lines: tuple[tuple[str, str], ...],
         frames: tuple[tuple[int, ...], ...],
+        inks: Mapping[str, str] = art.INKS,
     ) -> None:
         self.cols, self.rows, self.lines, self.frames = cols, rows, lines, frames
+        self._inks = inks
         self._painted: dict[int, str] = {}
 
     def frame(self, tick: int, color: bool) -> list[str]:
@@ -45,7 +47,7 @@ class Preset:
             out, start = [], 0
             for count, ink in _RUN.findall(runs):
                 end = start + int(count)
-                out.append(f"\x1b[38;2;{art.INKS[ink]}m{text[start:end]}")
+                out.append(f"\x1b[38;2;{self._inks[ink]}m{text[start:end]}")
                 start = end
             self._painted[row] = "".join(out) + (RESET if out else "")
         return self._painted[row]
