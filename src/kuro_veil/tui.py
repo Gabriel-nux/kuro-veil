@@ -18,7 +18,7 @@ from typing import Any, NamedTuple, NoReturn, TextIO
 
 from . import __version__, cli, io_safety, keyboard, mascot, theme
 from .config import CONFIG_NAME, Config
-from .detectors import LABELS
+from .detectors import BUILTIN, LABELS
 from .errors import KuroVeilError
 from .sanitizer import Sanitizer
 
@@ -31,8 +31,10 @@ POLL = 0.015
 SWEEP = 0.25
 FULL_COLS, FULL_LINES = 84, 24
 MAX_COLS = 120
-PASTE_KEYS = 16
-PREVIEW_CHARS, PREVIEW_LINES = 20_000, 200
+PASTE_KEYS = 3
+QUIET = 0.4
+MAX_PATH = 4096
+PREVIEW_CHARS, PREVIEW_LINES, PREVIEW_MARGIN = 20_000, 200, 4_096
 
 WORDMARK = (
     "█ ▄▀  █  █  █▀▀▄  ▄▀▀▄       █   █  █▀▀▀  █  █   ",
@@ -130,11 +132,6 @@ class Job:
     elapsed: float
 
 
-def display(text: object) -> str:
-    # Escapes go first: they could split a secret in two and hide it from the detectors.
-    return cli.redact(theme.safe_text(str(text)))
-
-
 def summarize(counts: Counter[str]) -> str:
     return ", ".join(f"{n} {label}" for label, n in counts.most_common()) or "nothing found"
 
@@ -199,6 +196,15 @@ class Console:
             self.out.flush()
         self._shown, self._shown_size = frame, size
 
+    def _veil(self, text: str) -> str:
+        """Mask text for the screen alone: 'allow' and 'disable' do not apply here."""
+        custom = [d for d in (self.config or Config()).detectors if d not in BUILTIN]
+        return Sanitizer([*custom, *BUILTIN]).sanitize(text)[0]
+
+    def display(self, text: object) -> str:
+        # Escapes go first: they could split a secret in two and hide it from the detectors.
+        return self._veil(theme.safe_text(str(text)))
+
     def _pause(self) -> str | None:
         """Wait for the next frame, answering a key within milliseconds."""
         deadline = self.clock() + TICK
@@ -221,13 +227,19 @@ class Console:
                 return key
             if self.keys.backlog() > PASTE_KEYS:
                 # A log pasted here would press one shortcut after another.
-                self.keys.clear()
+                self._drain()
                 self.log("INPUT", "pasted text ignored, use [02]")
                 continue
             key = key.lower()
             if key != "a":
                 return key
             self.animate = not self.animate
+
+    def _drain(self) -> None:
+        """Forget what is still arriving, so the rest of a paste answers no question."""
+        while self.keys.text():
+            self.sleep(POLL)
+        self.keys.clear()
 
     def log(self, source: str, message: str) -> None:
         self.history.append(f"[{time.strftime('%H:%M:%S')}] {source} :: {message}")
@@ -419,12 +431,12 @@ class Console:
 
         def render() -> list[str]:
             cursor = paint("▌", theme.pulse(self.tick))
-            hint = paint(display(default), theme.SLATE) if default and not typed else ""
+            hint = paint(self.display(default), theme.SLATE) if default and not typed else ""
             body = [
                 paint(label, theme.TEXT),
                 paint(note, theme.MUTED),
                 "",
-                paint("▸ ", theme.PURPLE) + display(keyboard.join(typed)) + cursor + hint,
+                paint("▸ ", theme.PURPLE) + self.display(keyboard.join(typed)) + cursor + hint,
                 "",
                 paint(problem, theme.CORAL),
             ]
@@ -439,7 +451,10 @@ class Console:
             elif key == "clear":
                 typed = ""
             elif len(key) == 1:
-                typed += key
+                typed += key + self._burst()
+                if len(typed) > MAX_PATH:
+                    self._drain()
+                    typed, problem = "", "the path is too long"
             elif key == "enter":
                 text = keyboard.join(typed) or default
                 if not text and optional:
@@ -448,22 +463,32 @@ class Console:
                     path = io_safety.typed_path(text)
                     check(path)
                 except KuroVeilError as error:
-                    problem = display(error)
+                    problem = self.display(error)
                 except (OSError, ValueError):
                     problem = "the path cannot be used"
                 else:
-                    self.keys.clear()
+                    self._drain()
                     return path
 
-    def _confirm_replace(self, title: str, path: Path) -> None:
+    def _burst(self) -> str:
+        """The rest of a paste. Drawing it bit by bit would show a secret before it matches."""
+        text = ""
+        self.sleep(POLL)
+        while (more := self.keys.typed()) and len(text) <= MAX_PATH:
+            text += more
+            self.sleep(POLL)
+        return text
+
+    def _confirm_replace(self, title: str, path: Path) -> bool:
+        """Say whether files may be replaced. A file that shows up later is never overwritten."""
         if not os.path.lexists(path):
-            return
+            return False
         body = [
-            self.theme.paint(display(path), theme.AMBER),
+            self.theme.paint(self.display(path), theme.AMBER),
             "",
             "It already exists. Files with the same name will be replaced.",
         ]
-        self.show(title, body, "[y] Replace  [Esc] Cancel", accept="y")
+        return self.show(title, body, "[y] Replace  [Esc] Cancel", accept="y") == "y"
 
     def _fail(self, title: str, source: str, message: str) -> NoReturn:
         self.log(source, "BLOCKED")
@@ -479,7 +504,7 @@ class Console:
             try:
                 outcome["value"] = work()
             except KuroVeilError as error:
-                outcome["error"] = display(error)
+                outcome["error"] = self.display(error)
             except Exception as error:
                 outcome["error"] = f"internal error ({type(error).__name__})"
 
@@ -490,7 +515,7 @@ class Console:
             else:
                 target()
         for note in notes.getvalue().splitlines():
-            self.log(source, display(note.removeprefix("kuro-veil: ")))
+            self.log(source, self.display(note.removeprefix("kuro-veil: ")))
         if "error" in outcome:
             self._fail(title, source, outcome["error"])
         return outcome["value"]
@@ -544,11 +569,15 @@ class Console:
         return lines + (self._table(("ENTITY", "HITS", "SAMPLE TAG"), rows) if rows else [])
 
     def _preview(self, text: str) -> list[str]:
-        """Masked text, scanned again: dropping escapes can join a secret they had split."""
-        lines = [theme.safe_text(line) for line in text[:PREVIEW_CHARS].splitlines()]
-        masked = Sanitizer().sanitize("\n".join(lines[:PREVIEW_LINES]))[0]
-        shown = [self.theme.tags(line) for line in masked.split("\n")]
-        if len(text) > PREVIEW_CHARS or len(lines) > PREVIEW_LINES:
+        """Masked text, scanned again: without escapes, a secret they had split is whole."""
+        head = text[: PREVIEW_CHARS + PREVIEW_MARGIN].splitlines()
+        masked = self._veil("\n".join(map(theme.safe_text, head)))
+        cut = len(text) > PREVIEW_CHARS + PREVIEW_MARGIN
+        if cut:
+            masked = masked[:-PREVIEW_MARGIN]  # a value sliced at the end is not recognized
+        lines = masked.split("\n")
+        shown = [self.theme.tags(line) for line in lines[:PREVIEW_LINES]]
+        if cut or len(lines) > PREVIEW_LINES:
             shown.append(self.theme.paint("... the preview ends here", theme.SLATE))
         return ["", self.theme.paint("PREVIEW", theme.LILAC), *shown]
 
@@ -601,25 +630,37 @@ class Console:
             hints = "[c] Copy clean  " if copy else ""
             hints += "[s] Save map  " if "s" in accept else ""
             key = self.show(title, body, hints + "[Enter/b] Back", accept + "c" * copy)
-            if key == "s":
-                self._save_map(title, job)
-                body[0], accept = self.theme.paint("The map was saved.", theme.GREEN), ""
-            else:
-                self._to_clipboard(title, job)
-                body[0] = self.theme.paint("The clean text is on the clipboard.", theme.GREEN)
+            # The job may hold the only copy of the originals, so a failure must not drop it.
+            try:
+                if key == "s":
+                    self._save_map(title, job)
+                    body[0], accept = self.theme.paint("The map was saved.", theme.GREEN), ""
+                else:
+                    self._to_clipboard(title, job)
+                    body[0] = self.theme.paint("The clean text is on the clipboard.", theme.GREEN)
+            except _Back:
+                what = "The map was not saved." if key == "s" else "The text was not copied."
+                body[0] = self.theme.paint(what, theme.AMBER)
 
-    def _to_clipboard(self, title: str, job: Job) -> None:
+    def _to_clipboard(self, title: str, job: Job, expected: str | None = None) -> None:
         options = cli.sanitize_options(clip=True)
-        self.attempt(
-            title, "COPY", lambda: cli.commit(job.results, options, job.sanitizer), sweep=False
-        )
+
+        def copy() -> None:
+            self._unchanged(expected)
+            cli.commit(job.results, options, job.sanitizer)
+
+        self.attempt(title, "COPY", copy, sweep=False)
+
+    def _unchanged(self, expected: str | None) -> None:
+        if expected is not None and cli.clipboard.read() != expected:
+            raise KuroVeilError("the clipboard changed meanwhile and was left alone; run it again")
 
     def clipboard(self) -> None:
         title = MODULES[0].title
         job = self.attempt(title, "CLIP", lambda: self._mask(cli.sanitize_options(clip=True)))
         note = "Nothing to mask. The clipboard was left as it was."
         if job.counts:
-            self._to_clipboard(title, job)
+            self._to_clipboard(title, job, expected=job.results[0].document.text)
             note = "The clean text is on the clipboard. Save the map now if you need to restore it."
         self.log("CLIP", summarize(job.counts))
         self._finish(title, job, self.theme.paint(note, theme.GREEN))
@@ -633,6 +674,7 @@ class Console:
 
     def _paste(self, title: str) -> str:
         """Collect pasted text without echoing it."""
+        self.keys.clear()
         text, count, quiet = "", 0, 0
 
         def render() -> list[str]:
@@ -663,7 +705,7 @@ class Console:
                 self._fail(title, "LIVE", "the text is too large; use FILE / DIR SWEEP instead")
             # END may also be a line of the pasted text, so it only counts once input stops.
             quiet = 0 if chunk else quiet + 1
-            if quiet >= 8:
+            if quiet * POLL >= QUIET:
                 if text.endswith(("\x1a", "\x04")):
                     return keyboard.join(text[:-1])
                 if text == "END\n" or text.endswith("\nEND\n"):
@@ -689,20 +731,20 @@ class Console:
         paths = {"in_dir": source, "out_dir": target} if folder else {
             "inputs": [source], "output": target}  # fmt: skip
         options = cli.sanitize_options(map=saved, **paths)
-        self._confirm_replace(title, target)
+        options.replace = self._confirm_replace(title, target)
         job = self.attempt(title, "SWEEP", lambda: self._mask(options))
         self.attempt(
             title, "SWEEP", lambda: cli.commit(job.results, options, job.sanitizer), sweep=False
         )
         self.log("SWEEP", summarize(job.counts))
         rows = [
-            (display(result.path), self.theme.label(label), str(hits))
+            (self.display(result.path), self.theme.label(label), str(hits))
             for result in job.results
             for label, hits in result.counts.most_common()
         ]
         body = [
             self.theme.paint(f"{len(job.results)} file(s) written to ", theme.GREEN)
-            + display(target),
+            + self.display(target),
             *self._entities(job),
             "",
             *(self._table(("FILE", "ENTITY TYPE", "COUNT"), rows) if rows else []),
@@ -721,13 +763,16 @@ class Console:
             source = self.ask(title, "File with the placeholders", check=self._existing)
             name = f"{source.stem}.restored{source.suffix}"
             target = self.ask(title, "Write the text to", default=str(source.with_name(name)))
-            self._confirm_replace(title, target)
-            options = cli.restore_options(saved, input=source, output=target)
-            where = display(target)
+            replace = self._confirm_replace(title, target)
+            options = cli.restore_options(saved, input=source, output=target, replace=replace)
+            where = self.display(target)
         document, text, replaced = self.attempt(title, "UNVEIL", lambda: cli.unmask(options))
-        self.attempt(
-            title, "UNVEIL", lambda: cli.commit_unmasked(document, text, options), sweep=False
-        )
+
+        def write() -> None:
+            self._unchanged(document.text if options.clip else None)
+            cli.commit_unmasked(document, text, options)
+
+        self.attempt(title, "UNVEIL", write, sweep=False)
         self.log("UNVEIL", f"{replaced} restored")
         body = [
             self.theme.paint(f"{replaced} value(s) restored to ", theme.GREEN) + where,
@@ -761,7 +806,7 @@ class Console:
         else:
             banner = self.theme.paint(" CLEAN (0 LEAKS) ", theme.GREEN)
         rows = [
-            (display(file), self.theme.label(label), str(hits))
+            (self.display(file), self.theme.label(label), str(hits))
             for (file, label), hits in found.items()
         ]
         body = [
@@ -840,9 +885,9 @@ class Console:
             try:
                 self._refresh_config(cli.sanitize_options())
             except KuroVeilError as error:
-                self.log("CONFIG", display(error))
+                self.log("CONFIG", self.display(error))
         for note in notes.getvalue().splitlines():
-            self.log("CONFIG", display(note.removeprefix("kuro-veil: ")))
+            self.log("CONFIG", self.display(note.removeprefix("kuro-veil: ")))
         while True:
             key = self.key(self.home)
             if key in ("q", "esc"):

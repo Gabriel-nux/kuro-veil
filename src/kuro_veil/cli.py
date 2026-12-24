@@ -104,6 +104,7 @@ def _common(parser: argparse.ArgumentParser) -> None:
 
 
 def _io_options(parser: argparse.ArgumentParser) -> None:
+    parser.set_defaults(replace=True)
     parser.add_argument("-o", "--output", type=Path, metavar="FILE", help="write here, not stdout")
     parser.add_argument("--clip", action="store_true", help="transform the clipboard in place")
     parser.add_argument(
@@ -249,7 +250,7 @@ def _write_output(
         except OSError:
             raise KuroVeilError("cannot write the clipboard") from None
     elif options.output:
-        _store(options.output, document.encode(text), private)
+        _store(options.output, document.encode(text), private, options.replace)
     else:
         # With python -u this is a raw stream, which may take only part of the data at a time.
         pending = memoryview(document.encode(text))
@@ -437,7 +438,7 @@ def commit(results: list[Masked], options: argparse.Namespace, sanitizer: Saniti
                 target.parent.mkdir(parents=True, exist_ok=True)
             except OSError:
                 raise KuroVeilError(f"{_name(name)}: cannot create the output file") from None
-            _store(target, content)
+            _store(target, content, overwrite=options.replace)
 
 
 def _run_sanitize(arguments: Sequence[str]) -> int:

@@ -77,7 +77,9 @@ def test_linked_map_is_refused(tmp_path, monkeypatch):
 
 def test_restored_file_is_private(tmp_path, monkeypatch):
     stored = []
-    monkeypatch.setattr(cli, "_store", lambda path, data, private: stored.append(private))
+    monkeypatch.setattr(
+        cli, "_store", lambda path, data, private, overwrite: stored.append(private)
+    )
     (tmp_path / "m.json").write_text('{"version": 1, "entries": {}}')
     (tmp_path / "in.txt").write_text("x")
     assert cli.main(["restore", "--map", "m.json", "in.txt", "-o", "out.txt"]) == 0

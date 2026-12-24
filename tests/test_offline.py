@@ -83,10 +83,10 @@ assert main(["restore", "--map", {str(saved)!r}, {str(clean)!r}]) == 0
 assert main(["mascot"]) == 0
 import io, os
 from kuro_veil import keyboard, tui
-typed = iter(["6", "\\t", "q", "5", *{str(source)!r}, "\\r", "\\r", "q"])
+typed = iter(["6", "\\t", "q", "5", *{str(source)!r}, "\\r", "", "\\r", "q"])
 def read():
     sweeping = any("VEIL SWEEP" in line for line in console._shown)
-    return [] if sweeping else [next(typed)]
+    return [] if sweeping or keys._pending else [next(typed)]
 size = os.terminal_size((100, 30))
 keys = keyboard.Keyboard(read)
 console = tui.Console(io.StringIO(), keys, color=False, animate=False, size=lambda: size)

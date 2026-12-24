@@ -25,6 +25,8 @@ _NAMES = {
 _ARROWS = {"A": "up", "B": "down", "C": "right", "D": "left"}
 _VIRTUAL_KEYS = {0x26: "up", 0x28: "down", 0x27: "right", 0x25: "left"}
 _FINAL = re.compile(r"[@-~]")
+_SEQUENCE = re.compile(r"\x1b[\[O][0-?]*[ -/]*[@-~]")
+_UNFINISHED = re.compile(r"\x1b(?:[\[O][0-?]*[ -/]*)?")
 
 
 def join(text: str) -> str:
@@ -38,10 +40,18 @@ class Keyboard:
     def __init__(self, read: Callable[[], Iterable[str]]) -> None:
         self._read = read
         self._pending: deque[str] = deque()
+        self._waited = 0
+        self._after_return = False
 
     def poll(self) -> str | None:
         """Next key without waiting: a printable character or a name such as 'enter'."""
         self._pending.extend(self._read())
+        # An arrow can arrive in parts, and its first byte alone is the Esc key.
+        size = len(self._pending)
+        if size > self._waited and _UNFINISHED.fullmatch("".join(self._pending)):
+            self._waited = size
+            return None
+        self._waited = 0
         while self._pending:
             key = self._pending.popleft()
             if key == "\x1b" and self._pending and self._pending[0] in "[O":
@@ -64,13 +74,30 @@ class Keyboard:
         self._pending.extend(self._read())
         raw = "".join(key for key in self._pending if len(key) == 1)
         self._pending.clear()
+        if raw:
+            split = self._after_return and raw.startswith("\n")
+            self._after_return = raw.endswith("\r")
+            raw = raw[split:]  # both halves of a line ending count once
         return raw.replace("\r\n", "\n").replace("\r", "\n")
 
+    def typed(self) -> str:
+        """The printable characters waiting before the next special key."""
+        self._pending.extend(self._read())
+        found = []
+        while self._pending and len(self._pending[0]) == 1:
+            char = self._pending[0]
+            if char in _NAMES or not (char.isprintable() or "\ud800" <= char <= "\udfff"):
+                break
+            found.append(self._pending.popleft())
+        return "".join(found)
+
     def backlog(self) -> int:
-        return len(self._pending)
+        """Characters still waiting. Repeated arrows do not count."""
+        return len(_SEQUENCE.sub("", "".join(key for key in self._pending if len(key) == 1)))
 
     def clear(self) -> None:
         self._pending.clear()
+        self._after_return = False
 
 
 def is_terminal(stream: TextIO | None) -> bool:
@@ -117,6 +144,9 @@ def session(stream: TextIO) -> Iterator[Keyboard]:
         tty.setcbreak(descriptor)
         # Suspending would leave the shell on the alternate screen, without a cursor.
         mode = termios.tcgetattr(descriptor)
+        mode[0] &= ~termios.IXON  # Ctrl+S would freeze the screen
+        mode[0] &= ~termios.ICRNL  # or a pasted CRLF would become two lines
+        mode[3] &= ~termios.IEXTEN
         mode[6][termios.VSUSP] = bytes([os.fpathconf(descriptor, "PC_VDISABLE") & 0xFF])
         termios.tcsetattr(descriptor, termios.TCSANOW, mode)
         yield Keyboard(read_tty)

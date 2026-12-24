@@ -109,9 +109,13 @@ def typed_path(text: str) -> Path:
     path = check_path(Path(text))
     if ".." in path.parts:
         raise KuroVeilError("'..' is not allowed in a path")
-    base, relative = (path.parent, path.name) if path.is_absolute() else (Path(), path)
+    base, relative = Path(), PurePath(path)
+    if path.is_absolute():
+        # Spelling out the working directory must not relax the check on the links below it.
+        base = Path.cwd() if path.is_relative_to(Path.cwd()) else path.parent
+        relative = PurePath(path).relative_to(base)
     try:
-        contained(base, PurePath(relative))
+        contained(base, relative)
         if not path.resolve().name:
             raise KuroVeilError("a whole drive is not allowed; choose a directory")
     except (OSError, RuntimeError):  # a loop of links

@@ -16,6 +16,8 @@ project uses [Semantic Versioning](https://semver.org/).
 
 - With no arguments on a terminal, `kuro-veil` no longer waits for typed text. Use `kuro-veil -`
   for that. Pipes and options work as before.
+- `menu` and `console` are commands now, so a file with one of those names needs a path, as in
+  `kuro-veil ./menu`.
 - Kuro is drawn with half blocks in 24-bit color over a transparent background, and as a plain
   silhouette without color.
 

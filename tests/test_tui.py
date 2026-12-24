@@ -36,7 +36,7 @@ class Session:
 
     def __init__(self, *script, cols=100, lines=30, color=True, animate=False):
         self.script, self.now, self.pages = list(script), 0.0, []
-        self.reads, self.last = 0, ""
+        self.reads, self.last, self.rested = 0, "", True
         self.size = os.terminal_size((cols, lines))
         self.out = io.StringIO()
         self.console = tui.Console(
@@ -64,11 +64,14 @@ class Session:
         assert self.reads < 20_000, f"stuck on:\n{shown}"
         # A paste ends only once the input goes quiet, so the next key has to wait.
         ended = "characters" in shown and self.last in ("END\n", "\x1a", "\x04")
-        if ended:
+        if ended or self.console.keys._pending:
+            return ""
+        if self.last == "\r" and not self.rested:
+            self.rested = True  # people pause after Enter; a paste does not
             return ""
         assert self.script, f"no keys left on:\n{shown}"
         self.pages.append(shown)
-        self.last = self.script.pop(0)
+        self.last, self.rested = self.script.pop(0), False
         return self.last
 
     def run(self):
@@ -165,8 +168,9 @@ def test_keys_are_answered_within_one_poll():
     assert slept == [tui.POLL]
 
 
-def test_text_pasted_on_the_home_screen_presses_nothing(board):
-    session = Session("1" * 40, "q").run()
+@pytest.mark.parametrize("pasted", [["1" * 40], ["12345"], ["1" * 9, "1", "11"]])
+def test_text_pasted_on_the_home_screen_presses_nothing(board, pasted):
+    session = Session(*pasted, "", "q").run()
     assert board == [TEXT]
     assert "pasted text ignored" in session.console.history[-1]
 
@@ -190,9 +194,92 @@ def test_clean_clipboard_is_not_rewritten(board):
 
 def test_existing_map_is_never_replaced(board, tmp_path):
     (tmp_path / "m.json").write_text("precious")
-    session = Session("1", "s", *"m.json", "\r", "\x1b", "q").run()
+    session = Session("1", "s", *"m.json", "\r", "\x1b", "\r", "q").run()
     assert session.saw("already exists; choose another name")
     assert (tmp_path / "m.json").read_text() == "precious"
+
+
+def test_failed_map_can_be_saved_again(board, tmp_path):
+    script = ["1", "s", *"no/m.json", "\r", "\r", "s", "\x1b", "s", *"m.json", "\r", "\r", "q"]
+    session = Session(*script).run()
+    assert session.saw("BLOCKED") and session.saw("The map was not saved.")
+    assert s.EMAIL in (tmp_path / "m.json").read_text()
+
+
+@pytest.mark.parametrize("script", [["1"], ["4", *"m.json", "\r", "1"]])
+def test_newer_clipboard_is_not_overwritten(board, tmp_path, monkeypatch, script):
+    (tmp_path / "m.json").write_text('{"version": 1, "entries": {}}')
+    reads = iter([TEXT, "copied meanwhile"])
+    monkeypatch.setattr(clipboard, "read", lambda: next(reads))
+    assert Session(*script, "\r", "q").run().saw("the clipboard changed meanwhile")
+    assert board == [TEXT]
+
+
+@pytest.mark.parametrize("folder", [True, False])
+def test_file_that_appears_during_the_work_is_kept(tmp_path, monkeypatch, folder):
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in/a.txt").write_text(TEXT)
+    target = tmp_path / ("in-clean/a.txt" if folder else "in/a.clean.txt")
+    original = tui.cli.mask
+
+    def slow(*args):
+        target.parent.mkdir(exist_ok=True)
+        target.write_text("mine")
+        return original(*args)
+
+    monkeypatch.setattr(tui.cli, "mask", slow)
+    source = "in" if folder else "in/a.txt"
+    assert Session("3", *source, "\r", "\r", "\r", "\r", "q").run().saw("BLOCKED")
+    assert target.read_text() == "mine"
+
+
+def test_paste_with_enter_cannot_consent_to_a_replacement(tmp_path):
+    (tmp_path / "in.log").write_text(TEXT)
+    (tmp_path / "out.log").write_text("mine")
+    session = Session("3", *"in.log", "\r", "out.log\r\ry", "", "\r", "\x1b", "q").run()
+    assert session.saw("[y] Replace")
+    assert (tmp_path / "out.log").read_text() == "mine"
+
+
+def test_too_long_paste_does_not_accept_the_default(tmp_path):
+    (tmp_path / "in.log").write_text(TEXT)
+    Session("3", *"in.log", "\r", "x" * 9_000 + "\r\r\r", "", "\x1b", "q").run()
+    assert [path.name for path in tmp_path.iterdir()] == ["in.log"]
+
+
+def test_preview_is_masked_before_it_is_cut(tmp_path):
+    (tmp_path / ".kuroveil.yaml").write_text(
+        "allow: ['BADGE-123456']\nrules: [{name: BADGE, pattern: 'BADGE-[0-9]{6}'}]\n"
+    )
+    console = Session().console
+    console.config = tui.cli.load_config(tui.cli.sanitize_options())
+    value = "BADGE-123456"
+    for limit in (tui.PREVIEW_CHARS, tui.PREVIEW_CHARS + tui.PREVIEW_MARGIN):
+        for shift in range(len(value) + 1):
+            text = "." * (limit - shift) + value + " tail" * 2_000
+            assert "BADGE-1" not in "".join(console._preview(text))
+
+
+def test_custom_rules_also_mask_names_and_previews(board, tmp_path):
+    (tmp_path / ".kuroveil.yaml").write_text("rules: [{name: BADGE, pattern: 'B-[0-9]{4}'}]")
+    (tmp_path / "B-1234.txt").write_text(s.EMAIL)
+    board[:] = [f"{s.EMAIL} B-\x1b[0m5678"]
+    session = Session("5", ".", "\r", "\r", "1", "\r", "q").run()
+    assert session.saw("[BADGE_1].txt")
+    written = theme.strip_ansi(session.out.getvalue())
+    assert "B-1234" not in written and "5678" not in written
+
+
+def test_pasted_secret_is_never_drawn_in_parts():
+    session = Session("5", s.LLM_KEY[:20], s.LLM_KEY[20:], "\r", "\x1b", "q").run()
+    written = theme.strip_ansi(session.out.getvalue())
+    assert s.LLM_KEY[:12] not in written
+    assert session.saw("[API_KEY_1]")
+
+
+def test_endless_path_is_refused():
+    session = Session("5", "x" * 200_000, "", "", "\x1b", "q").run()
+    assert "the path is too long" in theme.strip_ansi(session.out.getvalue())
 
 
 @pytest.mark.parametrize("ending", ["END\n", "\x1a", "\x04"])
@@ -264,7 +351,7 @@ def test_audit_shows_types_and_counts_only(tmp_path):
 
 def test_file_names_are_neutralized_and_masked(tmp_path):
     console = Session().console
-    assert tui.display(f"{ESCAPE}\x1b[2J{s.EMAIL}.log\x9b1m") == "[EMAIL_1]"
+    assert console.display(f"{ESCAPE}\x1b[2J{s.EMAIL}.log\x9b1m") == "[EMAIL_1]"
     (tmp_path / f"{s.CPF}.txt").write_text(s.EMAIL)
     assert Session("5", ".", "\r", "\r", "q").run().saw("[CPF_1].txt")
     assert console.history.maxlen == 50
@@ -297,7 +384,7 @@ def test_unsafe_targets_and_maps_are_blocked(tmp_path, board, path):
     (tmp_path / "in.log").write_text(TEXT)
     assert Session("3", *"in.log", "\r", *path, "\r", "\x1b", "q").run().saw("not allowed")
     assert Session("3", *"in.log", "\r", "\r", *path, "\r", "\x1b", "q").run().saw("not allowed")
-    assert Session("1", "s", *path, "\r", "\x1b", "q").run().saw("not allowed")
+    assert Session("1", "s", *path, "\r", "\x1b", "\r", "q").run().saw("not allowed")
     assert [p.name for p in tmp_path.iterdir()] == ["in.log"]
 
 
@@ -308,8 +395,9 @@ def test_link_that_leaves_the_directory_is_blocked(tmp_path, monkeypatch):
     link_directory(tmp_path / "work/link", tmp_path / "outside")
     monkeypatch.chdir(tmp_path / "work")
     assert Session("5", *"link", "\r", "\x1b", "q").run().saw("escapes its base")
-    absolute = str(tmp_path / "work/link")
-    assert Session("5", *absolute, "\r", "\x1b", "q").run().saw("escapes its base")
+    for name in ("link", "link/x.txt"):
+        absolute = str(tmp_path / "work" / name)
+        assert Session("5", *absolute, "\r", "\x1b", "q").run().saw("escapes its base")
 
 
 def test_failures_never_show_the_text(board, monkeypatch):

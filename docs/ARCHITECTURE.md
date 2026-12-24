@@ -96,7 +96,10 @@ Between checking a path and opening it, another process running as the same user
 directory for a link. That process could already read the same files, so this is out of scope.
 
 - Paths typed in the console follow stricter rules (`typed_path`): no `..`, and no link that
-  leads out of the working directory or, for an absolute path, out of its own directory.
+  leads out of the working directory. An absolute path elsewhere is a deliberate choice, so only
+  its last component is checked.
+- The console asks before replacing a file. Without that consent, writes use the operation that
+  fails if the target appeared meanwhile. The clipboard is compared again right before it changes.
 
 ## Terminal output
 
