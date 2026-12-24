@@ -168,28 +168,49 @@ def _clipboard() -> Iterator[None]:
 
 def read_clipboard() -> str:
     with _clipboard():
-        handle = _user32.GetClipboardData(_CF_UNICODETEXT)
-        if not handle:
-            return ""
-        pointer = _check(_kernel32.GlobalLock(handle))
-        try:
-            raw = ctypes.string_at(pointer, _kernel32.GlobalSize(handle))
-        finally:
-            _kernel32.GlobalUnlock(handle)
-    return raw.decode("utf-16-le", "surrogatepass").split("\0", 1)[0]
+        return _held_text()
 
 
 def write_clipboard(text: str) -> None:
+    replacement = _global_text(text)
+    previous = 0
+    try:
+        with _clipboard():
+            previous = _global_text(_held_text())
+            _check(_user32.EmptyClipboard())
+            # Once set, the system owns the memory.
+            if _user32.SetClipboardData(_CF_UNICODETEXT, replacement):
+                replacement = 0
+                return
+            error = ctypes.get_last_error()
+            if _user32.SetClipboardData(_CF_UNICODETEXT, previous):
+                previous = 0
+            raise ctypes.WinError(error)
+    finally:
+        for handle in filter(None, (replacement, previous)):
+            _kernel32.GlobalFree(handle)
+
+
+def _held_text() -> str:
+    handle = _user32.GetClipboardData(_CF_UNICODETEXT)
+    if not handle:
+        return ""
+    pointer = _check(_kernel32.GlobalLock(handle))
+    try:
+        raw = ctypes.string_at(pointer, _kernel32.GlobalSize(handle))
+    finally:
+        _kernel32.GlobalUnlock(handle)
+    return raw.decode("utf-16-le", "surrogatepass").split("\0", 1)[0]
+
+
+def _global_text(text: str) -> int:
     data = text.encode("utf-16-le", "surrogatepass") + b"\0\0"
     handle = _check(_kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(data)))
-    try:
-        pointer = _check(_kernel32.GlobalLock(handle))
-        ctypes.memmove(pointer, data, len(data))
-        _kernel32.GlobalUnlock(handle)
-        with _clipboard():
-            _check(_user32.EmptyClipboard())
-            _check(_user32.SetClipboardData(_CF_UNICODETEXT, handle))
-            handle = 0  # the system owns the memory from here on
-    finally:
-        if handle:
-            _kernel32.GlobalFree(handle)
+    pointer = _kernel32.GlobalLock(handle)
+    if not pointer:
+        error = ctypes.get_last_error()
+        _kernel32.GlobalFree(handle)
+        raise ctypes.WinError(error)
+    ctypes.memmove(pointer, data, len(data))
+    _kernel32.GlobalUnlock(handle)
+    return handle

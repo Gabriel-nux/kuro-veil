@@ -67,6 +67,13 @@ ADVERSARIAL = {
     "sql strings": "password '" * (SIZE // 10),
     "user strings": '-u "a:' * (SIZE // 6),
     "doubled quotes": "password '" + "''" * (SIZE // 2),
+    "blanks after a list": "password=[a]" + " " * SIZE + "x",
+    "comma first lists": "password=[a\n," * (SIZE // 13),
+    "named blocks": "name=token\nvalue: |\n a\n" * (SIZE // 23),
+    "named containers": "name=token,value=[" * (SIZE // 18),
+    "quoted user flags": "-u a:'b" * (SIZE // 7),
+    "escaped slashes": "bearer " + "\\/" * (SIZE // 2),
+    "switched off": "authorization=none " * (SIZE // 19),
 }
 
 

@@ -2,6 +2,7 @@
 
 import json
 import random
+from textwrap import indent
 from xml.sax.saxutils import escape
 
 import pytest
@@ -25,6 +26,13 @@ FORMATS = {
     "yaml block": lambda v: yaml.safe_dump({"db": {"password": v}}, default_style="|"),
     "yaml quoted key": lambda v: f'"password": {v.split()[0]} {MARK}\nzone: 2',
     "kubernetes": lambda v: json.dumps([{"name": "DB_PASSWORD", "value": v}]),
+    "kubernetes yaml": lambda v: yaml.safe_dump([{"name": "DB_PASSWORD", "value": v, "zone": 2}]),
+    "kubernetes block": lambda v: (
+        "- name: DB_PASSWORD\n" + indent(yaml.safe_dump({"value": v}, default_style="|"), "  ")
+    ),
+    "leading commas": lambda v: json.dumps(
+        {"passwords": [v, v]}, indent=2, separators=("\n,", ":")
+    ),
     "env": lambda v: "A=1\nDB_PASSWORD=" + v.replace("\n", "").replace(" #", "") + "\nB=2",
     "python": lambda v: f"connect(host='x', password={v!r}, port=1)",
     "sql": lambda v: "ALTER ROLE a PASSWORD '" + v.replace("\\", "").replace("'", "''") + "';",

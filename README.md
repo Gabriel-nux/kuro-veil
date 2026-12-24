@@ -77,7 +77,7 @@ reads it. If the input already contains something like `[EMAIL_1]`, that number 
 | `GITHUB_TOKEN` | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` | Prefix and length |
 | `API_KEY` | `sk-` model provider keys, Stripe, Google, Slack, GitLab, npm, PyPI, SendGrid, Hugging Face | Prefix and length |
 | `JWT` | Signed and unsigned tokens | Header shape |
-| `AUTH_TOKEN` | `Authorization` headers and `Bearer` tokens | Header context; elsewhere, a digit or 20+ characters |
+| `AUTH_TOKEN` | `Authorization` headers and `Bearer` tokens | Header context; elsewhere, 20+ characters, or 6+ with a digit |
 | `PRIVATE_KEY` | PEM and PGP blocks, including truncated ones | Block markers |
 | `DB_URL` | PostgreSQL, MySQL, MariaDB, MongoDB, Redis, AMQP, SQL Server, ... | Scheme |
 | `URL_CREDENTIAL` | `user:password@host` in any other URL | Structure |
@@ -143,6 +143,8 @@ repos:
       - id: kuro-veil
 ```
 
+If you set `args`, end the list with `"--"`, so a file named like an option is still scanned.
+
 ### Configuration
 
 An optional `.kuroveil.yaml` in the working directory (`pip install "kuro-veil[config]"`):
@@ -178,6 +180,8 @@ runtime. Add `--animate` to any command to see him move next to the summary, or 
 - A random 11-digit number has about a 1% chance of being a valid CPF, and gets masked.
 - E-mail local parts with `/`, `=`, `?`, `&`, `{`, `|`, or `}` are masked only in part.
 - File names are not sanitized. Files are loaded in memory, at roughly 1 MB per second.
+- `--max-bytes` limits what is read. `restore` can write more than that, since an original
+  can be longer than its placeholder and appear many times.
 
 ## Learn more
 

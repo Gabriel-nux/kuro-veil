@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import io
 import math
 import os
 import re
 import sys
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import NoReturn
 
@@ -97,7 +99,7 @@ def _io_options(parser: argparse.ArgumentParser) -> None:
         type=_positive_int,
         default=io_safety.DEFAULT_MAX_BYTES,
         metavar="N",
-        help="refuse more input than this per run (default: %(default)s)",
+        help="refuse a larger file, directory, or stream (default: %(default)s)",
     )
 
 
@@ -190,6 +192,8 @@ def _read_input(path: Path | None, options: argparse.Namespace) -> Document:
             raise KuroVeilError("cannot read the clipboard") from None
         if not text:
             raise KuroVeilError("the clipboard holds no text")
+        if "\0" in text:
+            raise BinaryInputError("the clipboard looks binary")
         if len(text.encode("utf-8", "surrogatepass")) > options.max_bytes:
             raise KuroVeilError("the clipboard holds more than --max-bytes")
         return Document(text)
@@ -211,7 +215,13 @@ def _write_output(
     elif options.output:
         _store(options.output, document.encode(text), private)
     else:
-        sys.stdout.buffer.write(document.encode(text))
+        # With python -u this is a raw stream, which may take only part of the data at a time.
+        pending = memoryview(document.encode(text))
+        while pending:
+            written = sys.stdout.buffer.write(pending)
+            if not written:
+                raise KuroVeilError("cannot write to stdout")
+            pending = pending[written:]
         sys.stdout.buffer.flush()
 
 
@@ -279,13 +289,42 @@ def _load_directory(options: argparse.Namespace) -> list[tuple[Path, Document]]:
     return documents
 
 
-def _save_map(sanitizer: Sanitizer, options: argparse.Namespace) -> None:
+@contextmanager
+def _saved_map(sanitizer: Sanitizer, options: argparse.Namespace) -> Iterator[None]:
     if not options.map:
+        yield
         return
+    previous = None
+    if os.path.lexists(options.map):
+        try:
+            previous = options.map.read_bytes()
+        except OSError:
+            raise KuroVeilError(f"{_name(options.map)}: cannot read the previous map") from None
     data = dump_mapping(sanitizer.mapping).encode("ascii")
     _store(options.map, data, private=True, overwrite=options.force)
+    try:
+        yield
+    except KuroVeilError:
+        # The replaced map may be the only way to restore an earlier document.
+        if previous is not None:
+            _store(options.map, previous, private=True)
+        raise
     if not options.quiet:
         _warn(f"{_name(options.map)} holds the original values; keep it private")
+
+
+def _targets(base: Path, names: Iterable[Path]) -> Iterator[Path]:
+    taken = set()
+    for relative in names:
+        try:
+            target = io_safety.contained(base, relative)
+            real = os.path.normcase(target.resolve())
+        except (OSError, KuroVeilError):
+            raise KuroVeilError(f"{_name(relative)}: cannot create the output file") from None
+        if real in taken:
+            raise KuroVeilError(f"{_name(relative)}: another file has the same output path")
+        taken.add(real)
+        yield target
 
 
 def _summary(verb: str, counts: Counter[str]) -> str:
@@ -349,19 +388,20 @@ def _run_sanitize(arguments: Sequence[str]) -> int:
             text, found = sanitizer.sanitize(document.text)
             counts += found
             results.append((relative, document.encode(text)))
-        _save_map(sanitizer, options)
-        for relative, data in results:
-            try:
-                target = io_safety.contained(options.out_dir, relative)
-                target.parent.mkdir(parents=True, exist_ok=True)
-            except (OSError, KuroVeilError):
-                raise KuroVeilError(f"{_name(relative)}: cannot create the output file") from None
-            _store(target, data)
+        targets = list(_targets(options.out_dir, (relative for relative, _ in results)))
+        with _saved_map(sanitizer, options):
+            for target, (relative, data) in zip(targets, results, strict=True):
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    message = f"{_name(relative)}: cannot create the output file"
+                    raise KuroVeilError(message) from None
+                _store(target, data)
     else:
         document = _read_input(options.inputs[0] if options.inputs else None, options)
         text, counts = sanitizer.sanitize(document.text)
-        _save_map(sanitizer, options)
-        _write_output(document, text, options)
+        with _saved_map(sanitizer, options):
+            _write_output(document, text, options)
     _report("masked", counts, options)
     return EXIT_OK
 
@@ -402,7 +442,20 @@ def _run_mascot(arguments: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    arguments = list(sys.argv[1:] if argv is None else argv)
+    if sys.stderr is None:  # closed by the caller; print() would fall back to stdout
+        sys.stderr = io.StringIO()
+    try:
+        return _dispatch(list(sys.argv[1:] if argv is None else argv))
+    except BrokenPipeError:
+        # Point both elsewhere, or the interpreter fails again while flushing at exit.
+        null = os.open(os.devnull, os.O_WRONLY)
+        for stream in (sys.stdout, sys.stderr):
+            with suppress(OSError, ValueError, AttributeError):
+                os.dup2(null, stream.fileno())
+        return EXIT_ERROR
+
+
+def _dispatch(arguments: list[str]) -> int:
     commands = {"restore": _run_restore, "mascot": _run_mascot}
     try:
         if arguments and arguments[0] in commands:
@@ -414,9 +467,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         return EXIT_INTERRUPTED
     except BrokenPipeError:
-        # Point stdout elsewhere, or the interpreter fails again while flushing at exit.
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return EXIT_ERROR
+        raise
     except Exception as error:
         # A traceback could print the text being processed.
         _warn(f"internal error ({type(error).__name__})")

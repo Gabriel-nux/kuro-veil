@@ -2,13 +2,18 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import samples as s
+import yaml
 from test_io_safety import link_directory
 from test_mascot import Terminal
 
-from kuro_veil import cli, clipboard, mascot
+from kuro_veil import cli, clipboard, io_safety, mascot
+
+ROOT = Path(__file__).parents[1]
 
 TEXT = f"cpf {s.CPF}\nmail {s.EMAIL}\nurl {s.DB_URL}\n"
 MASKED = "cpf [CPF_1]\nmail [EMAIL_1]\nurl [DB_URL_1]\n"
@@ -93,6 +98,13 @@ def test_clipboard_without_text_is_left_alone(monkeypatch):
     assert written == []
 
 
+def test_binary_clipboard_is_refused(monkeypatch):
+    monkeypatch.setattr(clipboard, "read", lambda: "a\0@\0b")
+    monkeypatch.setattr(clipboard, "write", lambda _: pytest.fail("clipboard was overwritten"))
+    assert cli.main(["--clip"]) == 2
+    assert cli.main(["--clip", "--check"]) == 2
+
+
 def test_utf16_input_is_scanned():
     done = run(data=TEXT.encode("utf-16"))
     assert done.stdout.decode("utf-16") == MASKED
@@ -116,6 +128,73 @@ def test_existing_map_is_not_overwritten(tmp_path):
     assert (tmp_path / "m.json").read_text() == "precious"
     assert run("--map", "m.json", "--force", data=TEXT.encode()).returncode == 0
     assert json.loads((tmp_path / "m.json").read_text())["entries"]["[CPF_1]"] == s.CPF
+
+
+def test_failed_output_brings_the_previous_map_back(tmp_path):
+    (tmp_path / "m.json").write_bytes(b"previous")
+    done = run("--map", "m.json", "--force", "-o", "missing/out.txt", data=TEXT.encode())
+    assert done.returncode == 2
+    assert (tmp_path / "m.json").read_bytes() == b"previous"
+
+
+def test_outputs_that_would_overwrite_each_other_are_refused(tmp_path):
+    (tmp_path / "in/sub").mkdir(parents=True)
+    (tmp_path / "in/a.txt").write_text("first")
+    (tmp_path / "in/sub/a.txt").write_text("second")
+    (tmp_path / "out/real").mkdir(parents=True)
+    (tmp_path / "in/real").mkdir()
+    (tmp_path / "in/real/a.txt").write_text("third")
+    link_directory(tmp_path / "out/sub", tmp_path / "out/real")
+    done = run("--in-dir", "in", "--out-dir", "out")
+    assert done.returncode == 2
+    assert b"same output path" in done.stderr
+    assert not (tmp_path / "out/a.txt").exists()
+
+
+def test_hook_scans_files_named_like_options(tmp_path):
+    hook = yaml.safe_load((ROOT / ".pre-commit-hooks.yaml").read_text("utf-8"))[0]
+    (tmp_path / "--version").write_text("x")
+    (tmp_path / "bad.txt").write_text(TEXT)
+    command = [*hook["entry"].split()[1:], *hook["args"], "--version", "bad.txt"]
+    done = run(*command)
+    assert done.returncode == 1
+    assert b"bad.txt:1: CPF" in done.stderr
+
+
+def test_partial_writes_are_completed(monkeypatch):
+    class Raw:
+        taken = b""
+
+        def write(self, data):
+            self.taken += bytes(data[:3])
+            return len(data[:3])
+
+        def flush(self):
+            pass
+
+    raw = Raw()
+    monkeypatch.setattr(cli.sys, "stdout", SimpleNamespace(buffer=raw))
+    cli._write_output(io_safety.Document(""), "abcdefgh", SimpleNamespace(clip=False, output=None))
+    assert raw.taken == b"abcdefgh"
+
+
+def test_broken_or_closed_stderr_still_ends_in_an_error(monkeypatch, capsys):
+    class Broken:
+        def write(self, _):
+            raise BrokenPipeError(32, "closed")
+
+        def fileno(self):
+            raise ValueError("no descriptor")
+
+    monkeypatch.setattr(cli.sys, "stdout", SimpleNamespace(fileno=Broken().fileno))
+    monkeypatch.setattr(cli.sys, "stderr", Broken())
+    assert cli.main(["missing.txt"]) == 2
+
+
+def test_missing_stderr_does_not_pollute_stdout(monkeypatch, capsys):
+    monkeypatch.setattr(cli.sys, "stderr", None)
+    assert cli.main(["missing.txt"]) == 2
+    assert capsys.readouterr().out == ""
 
 
 def test_directory_shares_one_map(tmp_path):

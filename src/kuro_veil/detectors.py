@@ -121,11 +121,11 @@ _ELEMENT = re.compile(r"<([\w.:-]{1,100})(?:\s[^<>]{0,200})?>")
 # {"name": "DB_PASSWORD", "value": "x"}, as in Kubernetes manifests and .NET settings
 _NAMED = re.compile(
     r"(?i)\b(?:name|key)(?:\\{0,3}[\"'])?\s{0,4}[:=]\s{0,4}(?:\\{0,3}[\"'])?([\w.-]{1,100})"
-    r"(?:\\{0,3}[\"'])?[\s,]{1,40}(?:\\{0,3}[\"'])?value(?:\\{0,3}[\"'])?\s{0,4}[:=]\s{0,4}"
+    r"(?:\\{0,3}[\"'])?[\s,]{1,40}(?:\\{0,3}[\"'])?(?=(value)(?:\\{0,3}[\"'])?\s{0,4}[:=])"
 )
 _USER_FLAG = re.compile(
     r"(?<![\w-])(?:-u|--user)[ \t=]{1,4}(?:\"([^\":\r\n]*:[^\"\r\n]+)\"|'([^':\r\n]*:[^'\r\n]+)'"
-    r"|(?![0-9]+:[0-9]+\b)([^\s\"':/]+:[^\s\"']+))"
+    r"|(?![0-9]+:[0-9]+\b)([^\s\"':/]+:(?:\"[^\"\r\n]+\"|'[^'\r\n]+'|[^\s\"']+)))"
 )
 _BLOCK_SCALAR = re.compile(r"[|>][+-]?[0-9]?[+-]?(?:[ \t]+#[^\r\n]*|[ \t]*)\r?\n")
 _STRUCTURE = re.compile(
@@ -134,7 +134,7 @@ _STRUCTURE = re.compile(
 _ENDS_VALUE = re.compile(r"[\s,;)\]}<>&]|\\[nrt\"']|\Z")
 # "[a],b" after a bare key is one odd password, not a list followed by something else.
 _ENDS_BARE_VALUE = re.compile(r"[\s;)\]}<>&]|,(?=[\s\"'])|\Z")
-_ENDS_LINE = re.compile(r"[ \t]*[,;]?[ \t]*(?:#[^\n]*)?(?:\r?\n|\Z)")
+_ENDS_LINE = re.compile(r"[ \t]*(?:[,;][ \t]*)?(?:#[^\n]*)?(?:\r?\n|\Z)")
 _WORKING_DIRECTORY = re.compile(r"[\"']?(?:[/~]|[A-Za-z]:[\\/])")
 _OPENING = re.compile(r"[bBrRuUfF]{0,2}(\"\"\"|'''|\\{0,3}[\"'`])")
 _LINE_PREFIX = re.compile(r"([ \t]*(?:-[ \t]+)?)(?:(?:export|set|ENV)[ \t]+)?[\"']?")
@@ -184,6 +184,7 @@ def _container_end(text: str, start: int) -> tuple[int, bool]:
     line_end = text.find("\n", start, window)
     line_end = window if line_end == -1 else line_end
     spans_lines = text[max(start, line_end - 8) : line_end].rstrip().endswith(("[", "{", ","))
+    spans_lines |= text[line_end : line_end + 64].lstrip().startswith((",", "]", "}"))
     limit = window if spans_lines else line_end
     depth = 0
     for token in _STRUCTURE.finditer(text, start, limit):
@@ -295,20 +296,39 @@ def _find_assignments(text: str) -> Iterator[Range]:
         # The shell's PWD is a directory; in a connection string it is a password.
         if (
             key in {"PWD", "OLDPWD"}
-            and text[match.start() - 1 : match.start()] != ";"
+            and not text[max(0, match.start() - 8) : match.start()].rstrip(" \t").endswith(";")
             and _WORKING_DIRECTORY.match(text, match.end())
         ):
             continue
-        opening = _OPENING.match(text, match.end())
-        if opening:
-            start, end = _quoted_value(text, opening)
-            position = max(_after_quote(text, opening, end), position)
-        else:
-            start, end = _unquoted_value(text, match)
-            position = max(end, position)
-        quoted = opening is not None
-        if _is_literal(text[start:end], match[3], quoted, quoted and match["quote"] is not None):
-            yield start, end
+        value, after = _assigned_value(text, match)
+        position = max(after, position)
+        if value:
+            yield value
+
+
+def _assigned_value(text: str, key: re.Match[str]) -> tuple[Range | None, int]:
+    opening = _OPENING.match(text, key.end())
+    if opening:
+        start, end = _quoted_value(text, opening)
+        after = _after_quote(text, opening, end)
+    else:
+        start, end = _unquoted_value(text, key)
+        after = end
+    quoted = opening is not None
+    literal = _is_literal(text[start:end], key[3], quoted, quoted and key["quote"] is not None)
+    return (start, end) if literal else None, after
+
+
+def _find_named(text: str) -> Iterator[Range]:
+    position = 0
+    while match := _NAMED.search(text, position):
+        position = match.end()
+        key = _ASSIGNMENT.match(text, match.start(2)) if is_sensitive_key(match[1]) else None
+        if key:
+            value, after = _assigned_value(text, key)
+            position = max(after, position)
+            if value:
+                yield value
 
 
 def _find_keyed(pattern: re.Pattern[str], text: str) -> Iterator[Range]:
@@ -332,7 +352,7 @@ def _find_keyed(pattern: re.Pattern[str], text: str) -> Iterator[Range]:
 def _find_flags(text: str) -> Iterator[Range]:
     yield from (match.span(match.lastindex or 0) for match in _USER_FLAG.finditer(text))
     yield from _find_keyed(_FLAG, text)
-    yield from _find_keyed(_NAMED, text)
+    yield from _find_named(text)
 
 
 _CLOSING_TAG = re.compile(r"</([\w.:-]{1,100})")
@@ -382,12 +402,18 @@ def _find_sql_passwords(text: str) -> Iterator[Range]:
             continue
         start, end = _quoted_value(text, opening)
         position = max(_after_quote(text, opening, end), position)
-        if _is_literal(text[start:end], quoted=True):
+        if _is_literal(text[start:end], quoted=True, data=True):
             yield start, end
 
 
 _AUTHORIZATION = re.compile(r"(?i)authorization(?:\\{0,3}[\"'])?[ \t]{0,8}[:=][ \t]{0,8}(?=[^\s])")
-_SINGLE_TOKEN = re.compile(r"(?i)(?:basic|bearer|token|apikey|negotiate)[ \t]{1,8}([^\s\"'\\,;]+)")
+# JSON may write "/" as "\/" and any character as \uXXXX.
+_JSON_ESCAPE = r"\\{1,3}(?:/|u[0-9A-Fa-f]{4})"
+_SINGLE_TOKEN = re.compile(
+    r"(?i)(?:basic|bearer|token|apikey|negotiate)[ \t]{1,8}"
+    rf"((?:[^\s\"'\\,;]|{_JSON_ESCAPE})+)"
+)
+_SWITCH = re.compile(r"(?i)(?:true|false|null|none)(?![^\s,;}\])])")
 
 
 def _find_authorization(text: str) -> Iterator[Range]:
@@ -400,6 +426,9 @@ def _find_authorization(text: str) -> Iterator[Range]:
             start, end = token.span(1)
         elif opening:
             start, end = _quoted_value(text, opening)
+        elif _SWITCH.match(text, start):
+            position = match.end()
+            continue
         else:
             end = _line_end(text, start)
         position = max(end, match.end())
@@ -407,7 +436,7 @@ def _find_authorization(text: str) -> Iterator[Range]:
             yield start, end
 
 
-_BEARER = re.compile(r"(?i)bearer[ \t]{1,8}([A-Za-z0-9._~+/-]{6,}=*)")
+_BEARER = re.compile(rf"(?i)bearer[ \t]{{1,8}}((?:[A-Za-z0-9._~+/-]|{_JSON_ESCAPE}){{6,}}=*)")
 
 
 def _find_bearer(text: str) -> Iterator[Range]:
@@ -434,6 +463,7 @@ _IPV6 = re.compile(
     rf"(?:(?<![\w:.])|{_ESCAPED}|{_LABEL})(?=[0-9A-Fa-f]{{0,4}}:)"
     r"[0-9A-Fa-f:]{2,45}(?:(?<=:)[0-9]{1,3}(?:\.[0-9]{1,3}){3}|(?<=[0-9])(?:\.[0-9]{1,3}){3})?"
 )
+_UNIQUE_LOCAL = re.compile(r"(?i)f[cd][0-9a-f]{2}::")
 
 
 def _find_ipv6(text: str) -> Iterator[Range]:
@@ -449,7 +479,7 @@ def _find_ipv6(text: str) -> Iterator[Range]:
         # "ab::cd" is more likely C++ scope syntax than an address, unless a URL brackets it.
         bracketed = text.startswith("]", end) and text[max(0, start - 3) : start] == "//["
         plausible = bracketed or colons > 2 or any(c.isdigit() for c in raw)
-        plausible = plausible or len(raw) >= 10
+        plausible = plausible or len(raw) >= 10 or _UNIQUE_LOCAL.match(raw)
         if not plausible:
             continue
         if raw not in accepted:

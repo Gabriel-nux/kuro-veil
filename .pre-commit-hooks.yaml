@@ -2,5 +2,6 @@
   name: kuro-veil
   description: Block commits that contain PII or secrets.
   entry: kuro-veil --check
+  args: ["--"]
   language: python
   types: [text]

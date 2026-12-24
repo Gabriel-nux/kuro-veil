@@ -63,6 +63,8 @@ def clean(text):
         ("peer fdab::beef", "peer [IP_1]"),
         ("node:2001:db8::1", "node:[IP_1]"),
         ("http://[fdab::a]/", "http://[[IP_1]]/"),
+        ("peer fdab::a", "peer [IP_1]"),
+        ("got Bearer abc\\/demo1234", "got Bearer [AUTH_TOKEN_1]"),
         ("mail jane!tag@example.org", "mail [EMAIL_1]"),
         ("got Bearer demo1234", "got Bearer [AUTH_TOKEN_1]"),
         ("jwt eyJhbGciOiJub25lIn0.e30.", "jwt [JWT_1]"),
@@ -144,6 +146,25 @@ def test_entity(text, expected):
         ("<password>one<![CDATA[</password>]]></password>", "<password>[SECRET_1]</password>"),
         ("curl " + '-u "user:two words" x', 'curl -u "[SECRET_1]" x'),
         ("curl " + "-u jane:abc https://x", "curl -u [SECRET_1] https://x"),
+        (
+            "- name: DB_PASSWORD\n  value: |\n    one\n    two\n- name: B",
+            "- name: DB_PASSWORD\n  value: |\n    [SECRET_1]\n- name: B",
+        ),
+        (
+            "- name: DB_PASSWORD\n  value: one two\n- name: B",
+            "- name: DB_PASSWORD\n  value: [SECRET_1]\n- name: B",
+        ),
+        ("Server=db; PWD=/x;", "Server=db; PWD=[SECRET_1];"),
+        ("curl " + '-u jane:"one two" x', "curl -u [SECRET_1] x"),
+        ("curl " + "-u jane:'one two' x", "curl -u [SECRET_1] x"),
+        ("ALTER ROLE a PASSWORD '$WINTER42';", "ALTER ROLE a PASSWORD '[SECRET_1]';"),
+        ('{"passwords":["one"\n,"two"]}', '{"passwords":[[SECRET_1]]}'),
+        ('{"passwords":["one"\n],"n":1}', '{"passwords":[[SECRET_1]],"n":1}'),
+        (
+            '{"Authorization":"Bearer abc\\/def\\u003d","n":1}',
+            '{"Authorization":"Bearer [AUTH_TOKEN_1]","n":1}',
+        ),
+        ("Authorization: none-of-these", "Authorization: [AUTH_TOKEN_1]"),
         ("x" * 200 + ".password=abc", "x" * 200 + ".password=[SECRET_1]"),
     ],
 )
@@ -181,6 +202,8 @@ def test_sensitive_pairs(text, expected):
         'PASSWORD="$DB_PASSWORD"',
         "usage: tool <file> <token>",
         "ab::cd",
+        "requiresAuthorization=false retries=3",
+        "- name: DB_PASSWORD\n  value: ${DB_PASSWORD}",
     ],
 )
 def test_near_misses_are_left_alone(text):

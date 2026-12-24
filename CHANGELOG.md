@@ -3,6 +3,27 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+
+- Secrets that were left in clear text are now masked: block and multi-word values under a
+  Kubernetes `name`/`value` pair, `; PWD=` in connection strings, `curl -u user:"two words"`,
+  SQL passwords starting with `$`, bearer tokens with JSON escapes, and JSON arrays with the
+  comma on the next line.
+- A long run of blanks after a bracketed value no longer takes quadratic time.
+- The pre-commit hook scans files whose names look like options, such as `--version`.
+
+### Fixed
+
+- A failed run with `--map --force` keeps the previous map.
+- A failed clipboard write puts the previous text back on Windows.
+- Directory mode refuses two outputs that resolve to the same file.
+- Output is complete under `python -u`, and a closed `stderr` still ends in exit status 2.
+- Clipboard text with NUL characters is refused, like any other binary input.
+- `authorization=false` and similar settings are left alone, and digit-free unique local IPv6
+  addresses are masked.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added
