@@ -47,14 +47,21 @@ def _newline(text: str, start: int) -> int:
     return found
 
 
-# In JSON or URL-encoded logs the character before a token is often the tail of \n or %3D.
-_ESCAPED = r"(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2})"
-_LEFT = rf"(?:(?<![A-Za-z0-9])|{_ESCAPED})"
+# In JSON or URL-encoded logs the character before a token is often the tail of \n, %3D or \u0026.
+_ESCAPES = (r"\\[nrt]", "%[0-9A-Fa-f]{2}", r"\\u[0-9A-Fa-f]{4}")
+# What stands for a blank, a quote, and a colon or an equals sign in those logs.
+_BLANK = r"(?:%20|%0[9ADad]|\\u0020|\\[nrt])"
+_QUOTE = r"(?:%2[27]|\\u002[27])"
+_SIGN = r"(?:%3[ADad]|\\u003[ADad])"
 
 
-def _free(first: str, glued: str = "A-Za-z0-9") -> str:
+def _escaped(first: str = "") -> str:
+    return "|".join(rf"(?<={escape}{first})" for escape in _ESCAPES)
+
+
+def _free(first: str = "", glued: str = "A-Za-z0-9") -> str:
     """Nothing is glued to the left of what was just read, or only the tail of an escape."""
-    return rf"(?:(?<![{glued}]{first})|(?<=\\[nrt]{first})|(?<=%[0-9A-Fa-f]{{2}}{first}))"
+    return rf"(?:(?<![{glued}]{first})|{_escaped(first)})"
 
 
 def _opening(first: str, glued: str = "A-Za-z0-9") -> str:
@@ -65,6 +72,9 @@ def _opening(first: str, glued: str = "A-Za-z0-9") -> str:
     """
     return first + _free(first, glued)
 
+
+_LEFT = _free()
+_WORD = r"\w"
 
 _TEMPLATE = r"\$\{\w+\}|\$?\{\{[^{}]*\}\}|\[[A-Z][A-Z0-9_]*_[0-9]+\]|[*•]+"
 _STRICT_REFERENCE = re.compile(_TEMPLATE)
@@ -103,23 +113,35 @@ def remembered(accept: Callable[[str], bool]) -> Callable[[str], bool]:
 def _digits(rest: str, accept: Callable[[str], bool]) -> Finder:
     """A number in groups, given by what follows its first digit."""
     # Only one digit is consumed, so a rejected candidate cannot hide a real one inside it.
-    compiled = re.compile(rf"[0-9](?<![0-9][0-9])(?=({rest})(?![0-9]))")
+    starts = {
+        "": r"[0-9](?<![0-9][0-9])",
+        "%": r"%[0-9A-Fa-f][0-9][0-9]",
+        "\\u": r"\\u[0-9A-Fa-f]{3}[0-9][0-9]",
+    }
+    compiled = {
+        mark: re.compile(rf"{start}(?=({rest})(?![0-9]))") for mark, start in starts.items()
+    }
 
     def find(text: str) -> Iterator[Range]:
         check = remembered(accept)
-        for match in compiled.finditer(text):
-            start, end = match.start(), match.end(1)
-            if check(text[start:end]):
-                yield start, end
+        for mark, pattern in compiled.items():
+            for match in pattern.finditer(text) if mark in text else ():
+                start, end = match.end() - 1, match.end(1)
+                if check(text[start:end]):
+                    yield start, end
 
     return find
 
 
 def _after_escape(text: str, start: int) -> tuple[int, ...]:
-    """Where a value may start in a run of digits or capitals: %20 can be glued to its left."""
-    if text[start - 1 : start] == "%":
-        return start, start + 2
-    return (start, start + 1) if text[start - 2 : start - 1] == "%" else (start,)
+    """Where a value may start in a run of digits: %20 or \\u0020 can be glued to its left."""
+    head = text[max(0, start - 5) : start]
+    ends = (
+        start - len(head) + head.rfind(mark) + size
+        for mark, size in (("%", 3), ("\\u", 6))
+        if mark in head
+    )
+    return start, *(end for end in ends if end > start)
 
 
 def when(clue: Callable[[str], object], find: Finder) -> Finder:
@@ -209,6 +231,7 @@ _HINTED = re.compile(rf"(?:{'|'.join(_HINTS)})[\w.-]*")
 _KEY = re.compile(r"[\w.-]*")
 _AFTER_KEY = frozenset(" \t=:%\"']\\")
 _BEFORE_KEY = frozenset(" \t\n\"'{[(,;:=<>&?/")
+_ESCAPE_TAIL = re.compile(r"(?<=\\)(?:[nrt]|u[0-9A-Fa-f]{4})|(?<=%)[0-9A-Fa-f]{2}")
 
 
 def _sensitive_keys(text: str) -> Iterator[int]:
@@ -222,33 +245,34 @@ def _sensitive_keys(text: str) -> Iterator[int]:
         if start and text[start - 1] not in _BEFORE_KEY:
             before = _KEY.match(backwards, size - start)
             start = size - before.end() if before else start
-        key = text[start:end]
-        # "\npassword" inside an escaped string reads as the key "npassword".
-        if is_sensitive(key) or (
-            key[0] in "nrt" and text[start - 1 : start] == "\\" and is_sensitive(key[1:])
-        ):
+        # An escape glues its tail to the key: "\npassword", "%3Dapi_key".
+        tail = _ESCAPE_TAIL.match(text, start, end)
+        if tail and is_sensitive(text[tail.end() : end]):
+            yield tail.end()
+        elif is_sensitive(text[start:end]):
             yield start
 
 
 _ASSIGNMENT = re.compile(
-    r"(?<![\w.-])([\w.-]+)(?P<quote>\\{0,3}[\"'])?\]?"
+    _free(glued=r"\w.-") + rf"([\w.-]+)(?P<quote>\\{{0,3}}[\"'])?{_QUOTE}?\]?"
     # A quoted key may be JSON, which allows line breaks anywhere around the colon.
-    r"((?(quote)\s{0,40}|[ \t]{0,8})(?:=>|:=|={1,3}|:|%3[Dd])"
+    rf"((?(quote)\s{{0,40}}|[ \t]{{0,8}})(?:=>|:=|={{1,3}}|:|{_SIGN})"
     r"(?(quote)(?:\s{0,40}(?=[\"'\[{0-9]|-[0-9]|(?:true|false|null)\b)|[ \t]{0,8})"
     r"|[ \t]{0,8}(?:\r?\n[ \t]{0,40}(?=[\"']))?))"
     r"(?:(?<=[: ])[A-Za-z_][\w.\[\]|]{0,40}[ \t]{1,4}=[ \t]{1,4})?"
 )
-_FLAG = re.compile(r"--(?<![\w-]--)([\w-]{1,100})[ \t]{1,4}(?=[^\s-])")
+_FLAG = re.compile(_opening("--", r"\w-") + r"([\w-]{1,100})[ \t]{1,4}(?=[^\s-])")
 _ELEMENT = re.compile(r"<([\w.:-]{1,100})(?:\s[^<>]{0,200})?>")
 # {"name": "DB_PASSWORD", "value": "x"}, as in Kubernetes manifests and .NET settings.
 # This one, like every pattern in lowercase below, is for the folded text.
 _NAMED = re.compile(
-    r"(?:n(?<!\wn)ame|k(?<!\wk)ey)(?:\\{0,3}[\"'])?\s{0,4}[:=]\s{0,4}(?:\\{0,3}[\"'])?([\w.-]{1,100})"
-    r"(?:\\{0,3}[\"'])?[\s,]{1,40}(?:\\{0,3}[\"'])?(?=(value)(?:\\{0,3}[\"'])?\s{0,4}[:=])"
+    rf"(?:{_opening('name', _WORD)}|{_opening('key', _WORD)})"
+    r"(?:\\{0,3}[\"'])?\s{0,4}[:=]\s{0,4}(?:\\{0,3}[\"'])?([\w.-]{1,100})(?:\\{0,3}[\"'])?"
+    r"(?:[\s,]|\\[nrt]){1,40}(?:\\{0,3}[\"'])?(?=(value)(?:\\{0,3}[\"'])?\s{0,4}[:=])"
 )
+_USER = "-(?:u" + _free("-u", r"\w-") + "|-user" + _free("--user", r"\w-") + r")[ \t=]{1,4}"
 _USER_FLAG = re.compile(
-    r"-(?:u(?<![\w-]-u)|-user(?<![\w-]--user))[ \t=]{1,4}"
-    r"(?:\"([^\":\r\n]*:[^\"\r\n]+)\"|'([^':\r\n]*:[^'\r\n]+)'"
+    _USER + r"(?:\"([^\":\r\n]*:[^\"\r\n]+)\"|'([^':\r\n]*:[^'\r\n]+)'"
     r"|(?![0-9]+:[0-9]+\b)([^\s\"':/]+:(?:\"[^\"\r\n]+\"|'[^'\r\n]+'|[^\s\"']+)))"
 )
 _BLOCK_SCALAR = re.compile(r"[|>][+-]?[0-9]?[+-]?(?:[ \t]+#[^\r\n]*|[ \t]*)\r?\n")
@@ -442,10 +466,9 @@ def _is_literal(value: str, separator: str = "", quoted: bool = False, data: boo
 
 def _find_assignments(text: str) -> Iterator[Range]:
     position = 0
-    glued = _Glued(text) if "%3d" in fold(text) else None
     for start in _sensitive_keys(text):
         # A key can sit inside the value of another one: "INFO: password = x".
-        if start < position or (glued and glued.to_a_key(start, position)):
+        if start < position:
             continue
         key = _ASSIGNMENT.match(text, start)
         if not key or (key[1] in ("PWD", "OLDPWD") and _is_directory(text, key)):
@@ -461,41 +484,6 @@ def _is_directory(text: str, key: re.Match[str]) -> bool:
     if text[start : start + 1] in _NOT_A_PATH or not _WORKING_DIRECTORY.match(text, start):
         return False
     return not text[max(0, key.start() - 8) : key.start()].rstrip(" \t").endswith(";")
-
-
-class _Glued:
-    """In "a%3Db" the "3Db" is no key, since the "%3D" went with "a". After "a%3Db%3D" one is."""
-
-    _KEY_BACKWARDS = re.compile(r"\s{0,40}\]?(?:[\"']\\{0,3})?([\w.-]+)")
-
-    def __init__(self, text: str) -> None:
-        self._text, self._folded, self._backwards = text, fold(text), text[::-1]
-        self._known: dict[int, bool] = {}
-
-    def to_a_key(self, start: int, position: int) -> bool:
-        if self._text[start - 1 : start] != "%":
-            return False
-        chain: list[int] = []
-        while start not in self._known:
-            chain.append(start)
-            before = self._key_before(start)
-            if before is None or before < position:
-                self._known[start] = False
-                break
-            start = before
-        for later in reversed(chain):
-            self._known.setdefault(later, not self._known[start])
-            start = later
-        return self._known[start]
-
-    def _key_before(self, start: int) -> int | None:
-        """The key that takes the "%3D" right before this one, if it is a key itself."""
-        if self._text[start - 1 : start] != "%" or not self._folded.startswith("3d", start):
-            return None
-        size = len(self._text)
-        found = self._KEY_BACKWARDS.match(self._backwards, size - start + 1)
-        match = _ASSIGNMENT.match(self._text, size - found.end()) if found else None
-        return match.start() if match and match.end(3) > start else None
 
 
 def _assigned_value(text: str, key: re.Match[str]) -> tuple[Range | None, int]:
@@ -548,7 +536,7 @@ def _find_keyed(pattern: re.Pattern[str], text: str) -> Iterator[Range]:
             yield start, end
 
 
-_USER_START = re.compile(r"-(?:u(?<![\w-]-u)|-user(?<![\w-]--user))[ \t=]{1,4}")
+_USER_START = re.compile(_USER)
 _USER_NAME = re.compile(r"[^\s\"':/]*")
 
 
@@ -626,7 +614,9 @@ def _following(offsets: list[int], start: int) -> int | None:
     return offsets[index] if index < len(offsets) else None
 
 
-_SQL_PASSWORD = re.compile(r"(?:i(?<!\wi)dentified\s{1,4}by|p(?<!\wp)assword)\s{1,4}(?=')")
+_SQL_PASSWORD = re.compile(
+    rf"(?:{_opening('identified', _WORD)}\s{{1,4}}by|{_opening('password', _WORD)})\s{{1,4}}(?=')"
+)
 
 
 def _find_sql_passwords(text: str) -> Iterator[Range]:
@@ -642,11 +632,14 @@ def _find_sql_passwords(text: str) -> Iterator[Range]:
             yield start, end
 
 
-_AUTHORIZATION = re.compile(r"authorization(?:\\{0,3}[\"'])?[ \t]{0,8}[:=][ \t]{0,8}(?=[^\s])")
+_SPACE = r"(?:[ \t]|%20)"
+_AUTHORIZATION = re.compile(
+    rf"authorization(?:\\{{0,3}}[\"'])?{_SPACE}{{0,8}}(?:[:=]|{_SIGN}){_SPACE}{{0,8}}(?=[^\s])"
+)
 # JSON may write "/" as "\/" and any character as \uXXXX.
 _JSON_ESCAPE = r"\\{1,3}(?:/|u[0-9A-Fa-f]{4})"
 _SINGLE_TOKEN = re.compile(
-    r"(?i)(?:basic|bearer|token|apikey|negotiate)[ \t]{1,8}"
+    rf"(?i)(?:basic|bearer|token|apikey|negotiate){_SPACE}{{1,8}}"
     rf"((?:[^\s\"'\\,;]+|{_JSON_ESCAPE})+)"
 )
 _SWITCH = re.compile(r"(?i)(?:true|false|null|none)(?![^\s,;}\])])")
@@ -673,7 +666,7 @@ def _find_authorization(text: str) -> Iterator[Range]:
 
 
 _BEARER = re.compile(
-    rf"bearer[ \t]{{1,8}}((?:[a-z0-9._~+/-]|{_JSON_ESCAPE}){{6}}"
+    rf"bearer{_SPACE}{{1,8}}((?:[a-z0-9._~+/-]|{_JSON_ESCAPE}){{6}}"
     rf"(?:[a-z0-9._~+/-]+|{_JSON_ESCAPE})*=*)"
 )
 
@@ -721,7 +714,7 @@ def _find_database_urls(text: str) -> Iterator[Range]:
 # "node:2001:db8::1" is a label and an address; "a:2001:db8::1" could be one address.
 _LABEL = r"(?<=[G-Zg-z]:)|(?<=[G-Zg-z][A-Fa-f]:)|(?<=[G-Zg-z][A-Fa-f]{2}:)"
 _IPV6_START = re.compile(
-    rf"(?=[0-9A-Fa-f]{{0,4}}:)(?:(?<![\w:.])|{_ESCAPED}|{_LABEL})[0-9A-Fa-f:]{{2}}"
+    rf"(?=[0-9A-Fa-f]{{0,4}}:)(?:(?<![\w:.])|{_escaped()}|{_LABEL})[0-9A-Fa-f:]{{2}}"
 )
 _IPV6 = re.compile(
     r"[0-9A-Fa-f:]{2,45}(?:(?<=:)[0-9]{1,3}(?:\.[0-9]{1,3}){3}|(?<=[0-9])(?:\.[0-9]{1,3}){3})?"
@@ -786,6 +779,10 @@ _LOCAL = r"[^\s\x00-\x20\"&-),/:-@\[-\]`{-}\x7f\u00ab\u00bb\u2018-\u201f]"
 
 _EMAIL_DOMAIN = r"(?:@|%40)(?:[\w-]{1,63}\.){1,10}(?:xn--[A-Za-z0-9-]{2,59}|[A-Za-z]{2,63})"
 _EMAIL = re.compile(rf"(?<!{_LOCAL}){_LOCAL}+(?:'{_LOCAL}+)?{_EMAIL_DOMAIN}")
+# "a@x.com-b@y.com" is two addresses, and what joins them belongs to neither.
+_NEXT_EMAIL = re.compile(
+    rf"(?:%[0-9A-Fa-f]{{2}}|[._%+-])*({_LOCAL}+(?:'{_LOCAL}+)?{_EMAIL_DOMAIN})"
+)
 _EMAIL_HOST = re.compile(_EMAIL_DOMAIN)
 _EMAIL_USER_BACKWARDS = re.compile(rf"{_LOCAL}+(?:'{_LOCAL}+)?")
 
@@ -798,12 +795,15 @@ def _find_emails(text: str) -> Iterator[Range]:
         user = _EMAIL_USER_BACKWARDS.match(backwards, size - host.start(), size - position)
         if not user:
             continue
-        match = _EMAIL.search(text, size - user.end())
+        start = size - user.end()
+        glued = _NEXT_EMAIL.match(text, start) if start == position > 0 else None
+        match = glued or _EMAIL.search(text, start)
         if not match:
             return
         position = after = match.end()
-        if not _REFERENCE.fullmatch(match[0]):
-            yield match.span()
+        group = 1 if glued else 0
+        if not _REFERENCE.fullmatch(match[group]):
+            yield match.span(group)
 
 
 _DIGITS_CPF = re.compile(r"[0-9]{9,}")
@@ -838,7 +838,7 @@ def _find_bare_cnpjs(text: str) -> Iterator[Range]:
 
 
 _CNPJ = re.compile(
-    r"/(?<=(?<![0-9A-Za-z])[0-9A-Za-z]{2}\.[0-9A-Za-z]{3}\.[0-9A-Za-z]{3}/)"
+    rf"/(?<={_LEFT}[0-9A-Za-z]{{2}}\.[0-9A-Za-z]{{3}}\.[0-9A-Za-z]{{3}}/)"
     r"[0-9A-Za-z]{4}-[0-9]{2}(?![0-9])"
 )
 
@@ -949,7 +949,7 @@ def _find_api_keys(text: str) -> Iterator[Range]:
 
 
 _USER_INFO = re.compile(r"://([^\s/?#\"<>@:]*:[^\s/?#\"<>]+@[^\s/?#\"'<>]+)")
-_SCHEME = re.compile(r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{1,30}\Z")
+_SCHEME = re.compile(_free(glued="a-z0-9+.-") + r"[a-z][a-z0-9+.-]{1,30}\Z")
 
 
 def _find_url_credentials(text: str) -> Iterator[Range]:

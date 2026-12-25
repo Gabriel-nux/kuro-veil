@@ -6,7 +6,18 @@ import re
 from collections.abc import Callable, Iterator
 
 from . import validators
-from .detectors import Detector, Finder, Range, fold, remembered
+from .detectors import (
+    _BLANK,
+    _QUOTE,
+    _SIGN,
+    Detector,
+    Finder,
+    Range,
+    _free,
+    _opening,
+    fold,
+    remembered,
+)
 
 
 def _value(pattern: str, accept: Callable[[str], bool] = bool) -> Finder:
@@ -23,8 +34,9 @@ def _value(pattern: str, accept: Callable[[str], bool] = bool) -> Finder:
 
 
 def _words(*names: str) -> re.Pattern[str]:
-    """Any of these, at the start of a word of the folded text. Each begins with a plain letter."""
-    return re.compile("|".join(rf"{n[0]}(?<![^\W_]{n[0]}){n[1:]}" for n in names))
+    """Any of these, at the start of a word of the folded text. Each begins with plain letters."""
+    heads = ((re.match("[a-z]+", name), name) for name in names)
+    return re.compile("|".join(_opening(h[0], r"^\W_") + name[h.end() :] for h, name in heads if h))
 
 
 def _field(names: re.Pattern[str], pattern: str, accept: Callable[[str], bool] = bool) -> Finder:
@@ -43,15 +55,26 @@ def _field(names: re.Pattern[str], pattern: str, accept: Callable[[str], bool] =
     return find
 
 
-# Between a field name and its value: "cep: x", "cep=x", '"cep": "x"', "cep x".
-_GAP = r"[\"']?[\s:=#-]{1,4}[\"']?(?:(?i:n[\u00ba\u00b0o]?\.?|n\u00famero|numero)[\s:]{1,2})?"
-_LABELLED = r"(?:(?i:\s{1,2}(?:is|was))(?=[\s:]))?[\s:=#|>\"'-]{1,6}"  # also "<ssn>x", "ssn is x"
-_FIELD = r"[\"']?\s{0,3}[:=]\s{0,3}[\"']?"
+# Between a field name and its value: "cep: x", "cep=x", '"cep": "x"', "cep x", "cep%3Dx".
+_QUOTED = rf"(?:[\"']|\\{{1,3}}[\"']|{_QUOTE})?"
+_SPACES = rf"(?:\s|{_BLANK}){{0,3}}"
+_GAP = (
+    rf"{_QUOTED}(?:[\s:=#-]|{_BLANK}|{_SIGN}){{1,4}}{_QUOTED}"
+    r"(?:(?i:n[\u00ba\u00b0o]?\.?|n\u00famero|numero)[\s:]{1,2})?"
+)
+_LABELLED = (  # also "<ssn>x", "ssn is x"
+    r"(?:(?i:\s{1,2}(?:is|was))(?=[\s:]))?"
+    rf"(?:[\s:=#|>\"'-]|\\{{1,3}}[\"']|{_BLANK}|{_SIGN}|{_QUOTE}){{1,6}}"
+)
+_FIELD = rf"{_QUOTED}{_SPACES}(?:[:=]|{_SIGN}){_SPACES}{_QUOTED}"
 _WORD_END = r"(?![^\W_])"
 
 _AREA = (
     r"(?:1[1-9]|2[12478]|3[1-578]|4[1-9]|5[1345]|6[1-9]|7[134579]|8[1-9]|9[1-9])"  # in use today
 )
+_PLUS = _opening(r"\+", r"\w+.-")
+_BRACKET = _opening(r"\(", r"\w)")
+_FIRST_DIGIT = _free("[0-9]", r"\w.,/:+-")
 _LOOSE_PHONE = r"(?P<value>\+?\(?[0-9](?:[ .()-]{0,2}[0-9]){7,12})(?![\w])"
 
 _PHONE_FIELD = r"(?i:tel|telefone|fone|celular|whatsapp|phone|mobile)"
@@ -192,21 +215,21 @@ STRICT: tuple[Detector, ...] = (
     Detector(
         "PHONE",
         _value(
-            r"(?P<value>\+(?<![\w+.-]\+)[1-9](?:[ .-]?\(?[0-9]\)?){7,14})(?![\w)])(?![.-][0-9])",
+            rf"(?P<value>{_PLUS}[1-9](?:[ .-]?\(?[0-9]\)?){{7,14}})(?![\w)])(?![.-][0-9])",
             _is_phone,
         ),
     ),
     Detector(
         "PHONE",
         _value(
-            rf"(?P<value>\((?<![\w)]\()0?{_AREA}\)[ ]?(?:9[ .]?[0-9]{{4}}|[2-5][0-9]{{3}})"
+            rf"(?P<value>{_BRACKET}0?{_AREA}\)[ ]?(?:9[ .]?[0-9]{{4}}|[2-5][0-9]{{3}})"
             r"[ .-]?[0-9]{4})(?![\w])"
         ),
     ),
     Detector(
         "PHONE",
         _value(
-            r"[0-9](?=[0-9][ -]9[0-9]{4}-)(?<=(?<![\w.,/:+-])[0-9])"
+            rf"[0-9](?=[0-9][ -]9[0-9]{{4}}-){_FIRST_DIGIT}"
             rf"(?<=(?=(?P<value>{_AREA}[ -]9[0-9]{{4}}-[0-9]{{4}})(?![\w])(?![.-][0-9]))[0-9])"
         ),
     ),
@@ -223,7 +246,7 @@ STRICT: tuple[Detector, ...] = (
         _field(
             _words("rg", r"r\.g\.", "registro geral"),
             # Lowercase needs a separator, since "rg 1234567" is also a search command.
-            r"(?:RG|R\.G\.|rg(?=[\"']?\s?[:=])|(?i:registro[ ]geral))"
+            rf"(?:RG|R\.G\.|rg(?={_QUOTED}\s?(?:[:=]|{_SIGN}))|(?i:registro[ ]geral))"
             rf"{_WORD_END}{_GAP}(?P<value>(?:[A-Z]{{2}}[ -]?)?"
             r"(?:[0-9]{1,2}\.[0-9]{3}\.[0-9]{3}|[0-9]{7,9})(?:-[0-9Xx])?)(?![\w-])",
         ),
@@ -271,7 +294,7 @@ STRICT: tuple[Detector, ...] = (
             _words("endere[\u00e7c]o", "logradouro"),
             r"(?i:endere[\u00e7c]o|logradouro)"
             rf"(?:[ _](?i:completo|residencial|comercial))?{_FIELD}"
-            r"(?P<value>[^\s\"'<>{}|;][^\"'<>{}|;\r\n]{7,120})",
+            r"(?P<value>[^\s\"'<>{}|;\\](?:[^\"'<>{}|;\r\n\\]|\\(?![\"'])){7,120})",
             _is_address,
         ),
     ),
