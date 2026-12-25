@@ -643,6 +643,7 @@ if os.name == "posix":
     def test_real_terminal(tmp_path):
         import pty
         import select
+        import signal
         import termios
 
         leader, follower = pty.openpty()
@@ -653,28 +654,37 @@ if os.name == "posix":
             stdin=follower,
             stdout=follower,
             stderr=follower,
+            cwd=tmp_path,
             env={**os.environ, "TERM": "xterm-256color", "COLUMNS": "100", "LINES": "30"},
         )
         shown = b""
 
-        def wait(text):
+        def read(done, seconds=30):
+            """The animation never goes quiet, so only a deadline can end a failed wait."""
             nonlocal shown
-            start = len(shown)
-            while text not in theme.strip_ansi(shown[start:].decode("utf-8", "ignore")):
-                assert select.select([leader], [], [], 30)[0]
-                shown += os.read(leader, 65536)
+            start, limit = len(shown), time.monotonic() + seconds
+            while not done(text := theme.strip_ansi(shown[start:].decode("utf-8", "ignore"))):
+                assert time.monotonic() < limit, text[-3000:]
+                if select.select([leader], [], [], 0.1)[0]:
+                    shown += os.read(leader, 65536)
 
-        wait("MODULES")
-        os.write(leader, b"5")
-        wait("File or directory")
-        os.write(leader, b"bad.txt\r")
-        wait("LEAKS DETECTED")
-        os.write(leader, b"\r")
-        wait("MODULES")
-        os.write(leader, b"\x03")
-        while select.select([leader], [], [], 2)[0]:
-            shown += os.read(leader, 65536)
-        assert process.wait(timeout=30) == 130
+        try:
+            read(lambda text: "MODULES" in text)
+            os.write(leader, b"5")
+            read(lambda text: "File or directory" in text)
+            os.write(leader, b"bad.txt\r")
+            read(lambda text: "LEAKS DETECTED" in text)
+            os.write(leader, b"\r")
+            read(lambda text: "MODULES" in text)
+            # This terminal controls no session, so a typed Ctrl+C would not become a signal.
+            process.send_signal(signal.SIGINT)
+            read(lambda _: process.poll() is not None)
+            while select.select([leader], [], [], 0.5)[0]:
+                shown += os.read(leader, 65536)
+        finally:
+            process.kill()
+            process.wait()
+        assert process.returncode == 130
         assert shown.endswith(tui.LEAVE.encode())
         assert termios.tcgetattr(follower) == before
         assert not any(value.encode() in shown for value in RAW)
