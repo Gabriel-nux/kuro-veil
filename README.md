@@ -315,8 +315,8 @@ file, so a project cannot weaken it.
   Order IDs, epoch milliseconds, and `20261223143000` stay readable.
 - **Overlaps do not leak.** A database URL can contain an e-mail and an IP. Overlapping
   matches collapse into one placeholder that covers all of them, so no fragment survives.
-- **Real log formats.** Tokens right after an escaped `\n` or `%3D`, UTF-16 files from
-  PowerShell redirects, broken UTF-8, and private keys cut in half are all handled.
+- **Real log formats.** Values and field names right after an escaped `\n`, `%3D`, or `\u0026`,
+  UTF-16 files from PowerShell redirects, broken UTF-8, and private keys cut in half are all handled.
 - **Reversible.** Undoing a `sed` script is guesswork. `restore` runs in a single pass and
   returns the original bytes.
 - **No regex denial of service.** Every built-in pattern is tested against 50 KB hostile
@@ -339,17 +339,18 @@ See [`tests/test_offline.py`](https://github.com/Gabriel-nux/kuro-veil/blob/main
 
 ## Benchmarks
 
-Measured on 2026-12-25 on an 8-core desktop with Windows 10 and Python 3.13, over 220 inputs of
+Measured on 2026-12-25 on an 8-core desktop with Windows 10 and Python 3.13, over 244 inputs of
 50,000 characters built to be slow, 6 runs each:
 
-| Mode | Median | 95th percentile | Slowest of 1,320 runs |
+| Mode | Median | 95th percentile | Slowest of 1,464 runs |
 |---|---|---|---|
-| Default | 7.7 ms | 25.2 ms | 46.4 ms |
-| `--strict-pii` | 11.3 ms | 28.4 ms | 44.8 ms |
+| Default | 8.0 ms | 24.6 ms | 36.4 ms |
+| `--strict-pii` | 11.3 ms | 25.9 ms | 43.9 ms |
 
-The target is a 95th percentile under 40 ms. The engine was also compared with the simpler one it
-replaced, on 36,153 random texts and in both modes: 0 differences. `pytest tests/test_linearity.py`
-checks the time budget on your machine.
+The target is a 95th percentile under 40 ms. When the faster engine replaced a simpler one, both were
+compared on 36,153 random texts and in both modes: 0 differences. What it finds after an escape was
+added later, with tests of its own. `pytest tests/test_linearity.py` checks the time budget on your
+machine.
 
 ## Limits
 
@@ -360,6 +361,7 @@ checks the time budget on your machine.
 | CSV and SQL | Scanned as text. A password in a bare column, with no key beside it, is missed. So is one glued to a short flag, as in `mysql -psecret` |
 | False positives | A random 11-digit number has about a 1% chance of being a valid CPF, and gets masked |
 | E-mails | Local parts with `/`, `=`, `?`, `&`, `{`, `\|`, or `}` are masked only in part |
+| Encoded values | A value is found next to an escape, but not when it has one inside, as in `12.345.678%2F0001-95` |
 | File names | Masked on screen, but not in the output directory |
 | Large files | Loaded in memory, at roughly 1 MB per second. `--max-bytes` limits what is read, and `restore` can write more than that |
 | The Guard | It decides before a tool runs. What a command prints, the names of files, pasted images, and a file changed right after the check get through. [Every limit of the Guard](https://github.com/Gabriel-nux/kuro-veil/blob/main/SECURITY.md#limits-of-the-guard) |

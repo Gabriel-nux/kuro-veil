@@ -51,6 +51,11 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Values right after an escape, as `\n` in a JSON log, `%3D` in a query string, or `\u0026`, were left in
+  clear text by some detectors: CNPJs, numbers printed in groups, command-line flags, SQL passwords,
+  and every field that `--strict-pii` looks for. An escaped separator between a field and its value, as in
+  `ssn%3D` or `\"cep\":\"`, is read too.
+- An e-mail address glued to another one, as in `a@example.com-b@example.com`, was left in clear text.
 - A long run of glued JWT openings or `-u=` flags took time that grew with the square of its length.
 - The packages hold the program and nothing else. Built from a used working copy, they could also take
   draft tests and any file that an older build had listed.
