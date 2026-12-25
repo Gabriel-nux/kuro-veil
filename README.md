@@ -76,11 +76,9 @@ certutil -hashfile kuro-veil-setup.exe SHA256
 Both need Python 3.10+ and `git`:
 
 ```sh
-pipx install git+https://github.com/Gabriel-nux/kuro-veil          # puts the command on your PATH
-uvx --from git+https://github.com/Gabriel-nux/kuro-veil kuro-veil  # runs it without installing
+pipx install kuro-veil  # puts the command on your PATH
+uvx kuro-veil           # runs it without installing
 ```
-
-<!-- Once the first version is on PyPI, and not before: `pipx install kuro-veil` and `uvx kuro-veil`. -->
 
 ### From source
 
