@@ -26,6 +26,15 @@ def test_before_and_after_example_is_real(tmp_path, capfdbinary):
     assert capfdbinary.readouterr().out.decode() == restored.strip()
 
 
+def test_links_work_outside_the_repository():
+    # PyPI shows the same text and has no other file of the project.
+    links = re.findall(r"\]\(([^)\s]+)\)", README) + re.findall(r'(?:src|href)="([^"]+)"', README)
+    assert len(links) > 10
+    assert [link for link in links if not link.startswith(("https://", "#"))] == []
+    names = re.findall(r"kuro-veil/(?:blob/)?main/([^)#\"\s]+)", README)
+    assert len(names) > 5 and [name for name in names if not (ROOT / name).is_file()] == []
+
+
 def test_every_label_is_documented():
     documented = re.findall(r"^\| `([A-Z_]+)` \|", README, flags=re.MULTILINE)
     assert sorted(documented) == sorted(LABELS)

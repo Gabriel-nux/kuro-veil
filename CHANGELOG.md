@@ -3,7 +3,7 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/).
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-24
 
 ### Added
 
@@ -21,6 +21,8 @@ project uses [Semantic Versioning](https://semver.org/).
   `kuro-veil guard on`. Coverage is partial: the output of commands and other tools are not checked.
 - `--vault NAME` keeps the originals of a whole task in a private map, for `kuro-veil` and
   `kuro-veil restore`. `kuro-veil vault` lists and deletes them.
+- Each release lists the SHA-256 of all its files, and carries a provenance that
+  `gh attestation verify` checks against the commit it was built from.
 
 ### Changed
 
@@ -42,6 +44,8 @@ project uses [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - A long run of glued JWT openings or `-u=` flags took time that grew with the square of its length.
+- The packages hold the program and nothing else. Built from a used working copy, they could also take
+  draft tests and any file that an older build had listed.
 
 ## [0.1.1] - 2026-12-23
 
