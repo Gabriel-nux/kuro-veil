@@ -37,10 +37,8 @@ BENIGN = [
     "dir | Select-Object -First 5 -Property Name,Length | Format-Table -AutoSize",
     "ls src; Get-Location\nGet-Date -Format 'yyyy-MM-dd'",
     "Get-Content README.md",
-    "Get-Content -Path .\\README.md, src/app.py -TotalCount 20 -Encoding utf8",
     "gc 'a note.txt' | Select-String -Pattern 'cle(a|e)n$' -SimpleMatch",
     'Select-String "print\\(" src/app.py -Context 2,3',
-    "sls hello src\\app.py | Select-Object -Last 3",
     "Get-Content README.md |\n  Measure-Object -Line",
     "Set-Location src; Get-Content app.py",
     "Test-Path missing.txt -PathType Leaf",
@@ -195,6 +193,14 @@ HOSTILE = [
     f"Write-Output '{s.CPF[:7]}' '{s.CPF[7:]}'",
     f"git commit -m 'for {s.EMAIL}'",
 ]
+
+
+# Only Windows separates folders this way. Elsewhere it names a file that is not there.
+BACKSLASHES = [
+    "Get-Content -Path .\\README.md, src/app.py -TotalCount 20 -Encoding utf8",
+    "sls hello src\\app.py | Select-Object -Last 3",
+]
+(BENIGN if os.name == "nt" else HOSTILE).extend(BACKSLASHES)
 
 
 @pytest.mark.parametrize("line", BENIGN, ids=lambda line: ascii(line)[:50])

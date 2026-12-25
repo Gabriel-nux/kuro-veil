@@ -15,7 +15,7 @@ from kuro_veil.sanitizer import (
 
 VALUES = [
     s.CPF, s.CPF_BARE, s.CNPJ, s.CNPJ_ALNUM, s.CARD, s.EMAIL, s.AWS, s.GITHUB, s.GITHUB_FINE,
-    s.LLM_KEY, s.JWT, s.PRIVATE_KEY, s.DB_URL, "10.1.2.3", "2001:db8::1", "password=hunter2",
+    s.VENDOR_KEY, s.JWT, s.PRIVATE_KEY, s.DB_URL, "10.1.2.3", "2001:db8::1", "password=hunter2",
     "[CPF_1]", "[EMAIL_2]", "[[", "]", "text", "\r\n", '"', "\\n", "\udcff", "=", ":", " ",
 ]  # fmt: skip
 

@@ -468,7 +468,8 @@ HOSTILE_COMMANDS = [
     "X=~/a npm test",
     "echo x > ../new.txt",
     "cat /etc/passwd",
-    "cat /proc/self/environ",
+    # Without that file, as on macOS, the command reads nothing and goes on.
+    *(["cat /proc/self/environ"] if sys.platform != "darwin" else []),
     "git -C .. status",
     # What only a shell can resolve.
     "cat $FILE",

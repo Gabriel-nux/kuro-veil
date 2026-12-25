@@ -48,7 +48,7 @@ def test_a_task_of_several_texts_shares_one_map(folder, capfdbinary):
 def test_the_receiver_only_gets_the_clean_copy(folder):
     """The whole way of a text: blocked, masked here, sent, answered, and restored here."""
     guard = Guard(folder, [folder], private=private_state.folder())
-    raw = f"customer {s.CPF}, {s.EMAIL}, password={s.LLM_KEY}"
+    raw = f"customer {s.CPF}, {s.EMAIL}, password={s.VENDOR_KEY}"
     received = []
 
     def send(text):
@@ -58,7 +58,7 @@ def test_the_receiver_only_gets_the_clean_copy(folder):
     with pytest.raises(Blocked):
         send(raw)
     send(mask(folder, raw))
-    for value in (s.CPF, s.EMAIL, s.LLM_KEY):
+    for value in (s.CPF, s.EMAIL, s.VENDOR_KEY):
         assert not any(value in text for text in received)
     answer = f"done: {received[0]}"
     assert restore(answer, entries())[0] == f"done: {raw}"

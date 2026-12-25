@@ -13,8 +13,8 @@ from test_io_safety import link_directory
 from kuro_veil import clipboard, keyboard, mascot, theme, tui
 from kuro_veil.detectors import LABELS
 
-TEXT = f"cpf {s.CPF}\nkey {s.LLM_KEY}\nmail {s.EMAIL}\nurl {s.DB_URL}\n"
-RAW = (s.CPF, s.LLM_KEY, s.EMAIL, s.DB_URL, "s3cr3t")
+TEXT = f"cpf {s.CPF}\nkey {s.VENDOR_KEY}\nmail {s.EMAIL}\nurl {s.DB_URL}\n"
+RAW = (s.CPF, s.VENDOR_KEY, s.EMAIL, s.DB_URL, "s3cr3t")
 ESCAPE = "\x1b]0;pwn\x07"
 
 
@@ -365,9 +365,9 @@ def test_custom_rules_also_mask_names_and_previews(board, tmp_path):
 
 
 def test_pasted_secret_is_never_drawn_in_parts():
-    session = Session("5", s.LLM_KEY[:20], "", "", s.LLM_KEY[20:], "\r", "\x1b", "q").run()
+    session = Session("5", s.VENDOR_KEY[:20], "", "", s.VENDOR_KEY[20:], "\r", "\x1b", "q").run()
     written = theme.strip_ansi(session.out.getvalue())
-    assert s.LLM_KEY[:12] not in written
+    assert s.VENDOR_KEY[:12] not in written
     assert session.saw("[API_KEY_1]")
 
 

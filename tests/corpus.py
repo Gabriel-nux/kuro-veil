@@ -163,7 +163,7 @@ SECRETS = {
     "ip": ("from 10.0.0.7:8080", "10.0.0.7", "IP"),
     "aws": (f"key {s.AWS}", s.AWS, "AWS_KEY"),
     "github": (f"key {s.GITHUB}", s.GITHUB, "GITHUB_TOKEN"),
-    "provider key": (f"key {s.LLM_KEY}", s.LLM_KEY, "API_KEY"),
+    "provider key": (f"key {s.VENDOR_KEY}", s.VENDOR_KEY, "API_KEY"),
     "jwt": (f"jwt {s.JWT}", s.JWT, "JWT"),
     "bearer": (f"Authorization: Bearer {s.ALNUM}", s.ALNUM, "AUTH_TOKEN"),
     "pem": (f"pem\n{s.PRIVATE_KEY}\nend", s.PRIVATE_KEY, "PRIVATE_KEY"),
