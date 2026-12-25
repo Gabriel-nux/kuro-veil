@@ -4,6 +4,7 @@ import pytest
 
 from kuro_veil import theme
 from kuro_veil.detectors import LABELS
+from kuro_veil.strict_pii import STRICT_LABELS
 
 
 def test_lerp_reaches_both_ends_and_never_leaves_the_range():
@@ -58,7 +59,7 @@ def test_wave_moves_and_keeps_the_text():
 
 
 def test_every_entity_has_a_color():
-    assert set(theme.LABEL_COLORS) == set(LABELS)
+    assert set(theme.LABEL_COLORS) == {*LABELS, *STRICT_LABELS}
     assert "\x1b[38;2;34;211;238m[EMAIL_12]\x1b[0m" in theme.Theme().tags("to [EMAIL_12].")
 
 

@@ -38,8 +38,18 @@ LABEL_COLORS = {
     "CPF": LILAC,
     "CNPJ": LILAC,
     "CREDIT_CARD": LILAC,
+    "IBAN": LILAC,
     "EMAIL": CYAN,
     "IP": CYAN,
+    "PIX_KEY": LILAC,
+    "RG": LILAC,
+    "CNH": LILAC,
+    "US_SSN": LILAC,
+    "UK_NINO": LILAC,
+    "PHONE": CYAN,
+    "CEP": CYAN,
+    "ADDRESS": CYAN,
+    "NAME": CYAN,
 }
 
 RESET = "\x1b[0m"

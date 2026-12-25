@@ -51,6 +51,7 @@ DETECTORS = {
     "CPF": ("Brazilian individual ID", "both check digits"),
     "CNPJ": ("Brazilian company ID", "both check digits"),
     "CREDIT_CARD": ("Payment cards", "network prefix, length, Luhn"),
+    "IBAN": ("International bank accounts", "country, length, modulo 97"),
     "EMAIL": ("E-mail addresses", "structure"),
     "IP": ("IPv4 and IPv6", "address parser"),
     "AWS_KEY": ("AWS access key IDs", "prefix and length"),

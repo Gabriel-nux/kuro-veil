@@ -115,6 +115,7 @@ echo cpf 529.982.247-25 | kuro-veil
 | `CPF` | Brazilian individual ID, formatted or bare | Both check digits |
 | `CNPJ` | Brazilian company ID, numeric and alphanumeric | Both check digits, timestamp filter |
 | `CREDIT_CARD` | 13 to 19 digits, spaced, dashed, or bare | Network prefix, length, and Luhn |
+| `IBAN` | Bank accounts of the 89 countries in the IBAN registry, bare or in groups of four, in capitals | Country, exact length, format, and modulo 97 |
 | `EMAIL` | E-mail addresses, including Unicode local parts | Structure |
 | `IP` | IPv4 and IPv6, except loopback and unspecified | Address parser |
 | `AWS_KEY` | Access key IDs (`AKIA`, `ASIA`, ...) | Prefix and length |
@@ -138,6 +139,8 @@ Off by default, because these need context and can be wrong more often:
 | Brazilian ID cards | `RG` | The field name |
 | Brazilian driving licenses | `CNH` | The field name and both check digits |
 | Brazilian postal codes | `CEP` | The field name |
+| US Social Security numbers | `US_SSN` | A name such as `ssn` or `social security`, the dashes, and a range in use |
+| UK National Insurance numbers | `UK_NINO` | A name such as `nino` or `national insurance`, and letters HMRC uses |
 | Street addresses | `ADDRESS` | A street qualifier, a name, and a number |
 | Full names | `NAME` | A field such as `nome completo`, `titular`, or `full name` |
 

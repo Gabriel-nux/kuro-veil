@@ -45,6 +45,7 @@ def _field(names: re.Pattern[str], pattern: str, accept: Callable[[str], bool] =
 
 # Between a field name and its value: "cep: x", "cep=x", '"cep": "x"', "cep x".
 _GAP = r"[\"']?[\s:=#-]{1,4}[\"']?(?:(?i:n[\u00ba\u00b0o]?\.?|n\u00famero|numero)[\s:]{1,2})?"
+_LABELLED = r"(?:(?i:\s{1,2}(?:is|was))(?=[\s:]))?[\s:=#|>\"'-]{1,6}"  # also "<ssn>x", "ssn is x"
 _FIELD = r"[\"']?\s{0,3}[:=]\s{0,3}[\"']?"
 _WORD_END = r"(?![^\W_])"
 
@@ -242,6 +243,25 @@ STRICT: tuple[Detector, ...] = (
             _words("cep", "c[o\u00f3]digo postal"),
             rf"(?i:cep|c[o\u00f3]digo[ ]postal){_WORD_END}{_GAP}"
             r"(?P<value>[0-9]{2}\.?[0-9]{3}-?[0-9]{3})(?![\w-])",
+        ),
+    ),
+    Detector(
+        "US_SSN",
+        _field(
+            _words("ssn", "social[ _-]?security"),
+            r"(?i:ssn|social[ _-]?security)(?i:[ _-]?(?:number|num|no|nbr)\.?)?"
+            rf"{_WORD_END}{_LABELLED}(?P<value>[0-9]{{3}}-[0-9]{{2}}-[0-9]{{4}})(?![\w-])",
+            validators.is_us_ssn,
+        ),
+    ),
+    Detector(
+        "UK_NINO",
+        _field(
+            _words("nino", "national[ _-]?insurance", "ni[ _-]n(?:umber|o)"),
+            r"(?i:nino|national[ _-]?insurance|ni(?=[ _-]n))(?i:[ _-]?(?:number|num|no)\.?)?"
+            rf"{_WORD_END}{_LABELLED}"
+            r"(?P<value>[A-Za-z]{2}[ ]?[0-9]{2}[ ]?[0-9]{2}[ ]?[0-9]{2}[ ]?[A-Da-d])(?![\w-])",
+            validators.is_uk_nino,
         ),
     ),
     Detector("ADDRESS", _find_streets),

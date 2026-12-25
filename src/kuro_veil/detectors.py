@@ -864,6 +864,24 @@ def _find_bare_cards(text: str) -> Iterator[Range]:
                 yield match.span()
 
 
+_IBAN_START = re.compile(r"[A-Z](?=[A-Z][0-9]{2}[ \u00a0]?[0-9A-Z])" + _free("[A-Z]"))
+
+
+def _find_ibans(text: str) -> Iterator[Range]:
+    check, position = remembered(validators.is_iban), 0
+    for first in _IBAN_START.finditer(text):
+        start = first.start()
+        size = validators.IBAN_LENGTHS.get(text[start : start + 2])
+        if not size or start < position:
+            continue
+        if text[start + 4] in " \u00a0":
+            size += (size - 1) // 4
+        end = start + size
+        if not text[end : end + 1].isalnum() and check(text[start:end]):
+            position = end
+            yield start, end
+
+
 _IPV4_START = re.compile(
     r"[0-9](?=[0-9]{0,2}(?:\.[0-9]{1,3}){3}(?![0-9]|\.[0-9]))" + _free("[0-9]", "0-9A-Za-z.")
 )
@@ -983,6 +1001,7 @@ BUILTIN: tuple[Detector, ...] = (
             r"[0-9]{3}[ .\u00a0-][0-9]{6}[ .\u00a0-][0-9]{4,5}",
         )
     ),
+    Detector("IBAN", _find_ibans),
     Detector("EMAIL", when(_has("@", "%40"), _find_emails)),
     Detector("IP", _find_ipv4),
     Detector("IP", _find_ipv6),

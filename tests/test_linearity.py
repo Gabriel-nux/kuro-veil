@@ -6,6 +6,7 @@ import pytest
 from kuro_veil.detectors import BUILTIN
 from kuro_veil.sanitizer import Sanitizer
 from kuro_veil.strict_pii import STRICT
+from kuro_veil.validators import IBAN_LENGTHS
 
 SIZE = 50_000
 BUDGET_MS = float(os.environ.get("KURO_VEIL_LATENCY_BUDGET_MS", "50"))
@@ -93,6 +94,14 @@ ADVERSARIAL = {
     "scopes": "::rg" * (SIZE // 4),
     "glued addresses": "1::\u0660" * (SIZE // 4),
     "digits across blanks": "09\xa030" * (SIZE // 5),
+    "iban heads": "DE89" * (SIZE // 4),
+    "spaced iban heads": "GT12 " * (SIZE // 5),
+    "failed ibans": "GT29TRAJ01020000001210029690 " * (SIZE // 29),
+    "distinct ibans": "".join(f"QA58 DOHB {i:04} " for i in range(SIZE // 15)),
+    "ibans of every kind": " ".join(
+        f"{country}{index % 90 + 10}{'A1' * 15}"
+        for index, country in enumerate([*IBAN_LENGTHS] * (SIZE // (35 * len(IBAN_LENGTHS)) + 1))
+    ),
 }
 STRICT_ADVERSARIAL = {
     "pix fields": "pix chave " * (SIZE // 10),
@@ -115,6 +124,10 @@ STRICT_ADVERSARIAL = {
     "name fields": "nome completo: " * (SIZE // 15),
     "name words": "titular: " + "Aa " * (SIZE // 3),
     "names": "titular Ana de " * (SIZE // 15),
+    "ssn fields": "ssn: 219-09-" * (SIZE // 12),
+    "ssn gaps": "social security number is: " * (SIZE // 27),
+    "nino fields": "nino: AB 12 34 " * (SIZE // 15),
+    "nino gaps": "national insurance no. " * (SIZE // 23),
     "hyphenated name": "titular: " + "A-" * (SIZE // 2),
 }
 
@@ -123,7 +136,7 @@ HINTS = (
     "' @ %40 %3D :// eyJ AKIA ASIA ghp_ github_pat_ ghs_ sk- sk_live_ AIza xox glpat- npm_ pypi- "
     "hf_ SG. -u --user key value name=x password authorization bearer identified by </ ::: 1.1.1.1 "
     "12345678901234 1234 5678 /0001-81 +1 (11) 91234-5678 pix tel rg cnh cep rua endere nome "
-    "\u00e9\n"
+    "iban DE89 ssn nino national insurance \u00e9\n"
 )
 
 

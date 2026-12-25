@@ -3,6 +3,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from datetime import datetime
+from functools import cache
 
 _CARD_PREFIXES: tuple[tuple[re.Pattern[str], frozenset[int]], ...] = (
     (re.compile(r"4"), frozenset({13, 16, 19})),
@@ -93,6 +94,69 @@ def is_cnh(raw: str) -> bool:
     # When the first digit overflows, issuers differ on taking 2 from the second. Both are accepted.
     seconds = {second, (second - 2) % 11} if first == 10 else {second}
     return digits[9] == first % 10 and digits[10] in {value % 10 for value in seconds}
+
+
+# ISO 13616: the account format of every country in release 101 of the IBAN registry of SWIFT.
+# n is a digit, a is a capital letter, and c is either.
+_IBAN_REGISTRY = (
+    "AD:8n12c AE:19n AL:8n16c AT:16n AZ:4a20c BA:16n BE:12n BG:4a6n8c BH:4a14c BI:23n "
+    "BR:23n1a1c BY:4c4n16c CH:5n12c CR:18n CY:8n16c CZ:20n DE:18n DJ:23n DK:14n DO:4c20n "
+    "EE:16n EG:25n ES:20n FI:14n FK:2a12n FO:14n FR:10n11c2n GB:4a14n GE:2a16n GI:4a15c "
+    "GL:14n GR:7n16c GT:24c HN:4a20n HR:17n HU:24n IE:4a14n IL:19n IQ:4a15n IS:22n "
+    "IT:1a10n12c JO:4a4n18c KW:4a22c KZ:3n13c LB:4n20c LC:4a24c LI:5n12c LT:16n LU:3n13c "
+    "LV:4a13c LY:21n MC:10n11c2n MD:20c ME:18n MK:3n10c2n MN:16n MR:23n MT:4a5n18c "
+    "MU:4a19n3a NI:4a20n NL:4a10n NO:11n OM:3n16c PK:4a16c PL:24n PS:4a21c PT:21n QA:4a21c "
+    "RO:4a16c RS:18n RU:14n15c SA:2n18c SC:4a20n3a SD:14n SE:20n SI:15n SK:20n SM:1a10n12c "
+    "SO:19n ST:21n SV:4a20n TL:19n TN:20n TR:6n16c UA:6n19c VA:18n VG:4a16n XK:16n YE:4a4n18c"
+)
+_IBAN_FORMATS = {entry[:2]: entry[3:] for entry in _IBAN_REGISTRY.split()}
+_IBAN_PART = re.compile(r"([0-9]+)([nac])")
+_IBAN_CHARACTERS = {"n": "[0-9]", "a": "[A-Z]", "c": "[0-9A-Z]"}
+IBAN_LENGTHS = {
+    country: 4 + sum(int(count) for count, _ in _IBAN_PART.findall(parts))
+    for country, parts in _IBAN_FORMATS.items()
+}
+_IBAN_VALUES = {ord(c): str(int(c, 36)) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+_BLANKS = frozenset(" \u00a0")
+
+
+@cache
+def _iban_format(country: str) -> re.Pattern[str]:
+    parts = _IBAN_PART.findall(_IBAN_FORMATS[country])
+    account = "".join(f"{_IBAN_CHARACTERS[kind]}{{{count}}}" for count, kind in parts)
+    return re.compile(f"{country}[0-9]{{2}}{account}")
+
+
+def is_iban(raw: str) -> bool:
+    """The country, its exact length and format, and ISO 7064 modulo 97. Spaces go in fours."""
+    if len(raw) > 4 and raw[4] in _BLANKS:
+        if not _BLANKS.issuperset(raw[4::5]):
+            return False
+        raw = "".join(c for c in raw if c not in _BLANKS)
+    if len(raw) != IBAN_LENGTHS.get(raw[:2]) or not _iban_format(raw[:2]).fullmatch(raw):
+        return False
+    # 00, 01, and 99 also leave a remainder of 1, but no bank issues them.
+    if raw[2:4] in ("00", "01", "99") or raw[4:].isalpha() or not raw[4:].strip("0"):
+        return False
+    return int((raw[4:] + raw[:4]).translate(_IBAN_VALUES)) % 97 == 1
+
+
+_US_SSN = re.compile(r"(?!000|666|9)[0-9]{3}-(?!00)[0-9]{2}-(?!0000)[0-9]{4}")
+
+
+def is_us_ssn(raw: str) -> bool:
+    """The ranges the Social Security Administration never assigns are refused."""
+    return _US_SSN.fullmatch(raw) is not None
+
+
+_UK_NINO = re.compile(
+    r"(?!BG|GB|KN|NK|NT|TN|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z](?: ?[0-9]{2}){3} ?[A-D]"
+)
+
+
+def is_uk_nino(raw: str) -> bool:
+    """The letters and the prefixes that HMRC never uses are refused."""
+    return _UK_NINO.fullmatch(raw.upper()) is not None
 
 
 _BR_AREA = re.compile(r"1[1-9]|2[12478]|3[1-578]|4[1-9]|5[1345]|6[1-9]|7[134579]|8[1-9]|9[1-9]")
