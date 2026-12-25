@@ -678,14 +678,8 @@ def test_registry_entry_is_restored_with_its_types_and_nothing_else(registry):
     assert shell.read_entry() is None
 
 
-def test_real_shortcut_points_to_the_program(tmp_path):
-    from windows_shell import Shell
-
-    folder = tmp_path / "caf\u00e9 & (x86) 'q'"
-    folder.mkdir()
-    program, link = folder / "kuro-veil.exe", tmp_path / "Kuro Veil.lnk"
-    program.write_bytes(b"")
-    Shell().create_shortcut(link, program, folder / "kuro_veil.ico", tmp_path)
+def read_shortcut(link):
+    """Target, arguments, icon, and working folder, as Windows itself reads them."""
     script = (
         "$l = (New-Object -ComObject WScript.Shell).CreateShortcut($env:KURO_LINK);"
         "$t = $l.TargetPath, $l.Arguments, $l.IconLocation, $l.WorkingDirectory -join '|';"
@@ -697,9 +691,19 @@ def test_real_shortcut_points_to_the_program(tmp_path):
         capture_output=True,
         check=True,
     )
-    found = base64.b64decode(done.stdout).decode().split("|")
+    return base64.b64decode(done.stdout).decode().casefold().split("|")
+
+
+def test_real_shortcut_points_to_the_program(tmp_path):
+    from windows_shell import Shell
+
+    folder = tmp_path / "caf\u00e9 & (x86) 'q'"
+    folder.mkdir()
+    program, link = folder / "kuro-veil.exe", tmp_path / "Kuro Veil.lnk"
+    program.write_bytes(b"")
+    Shell().create_shortcut(link, program, folder / "kuro_veil.ico", tmp_path)
     expected = [str(program), "", f"{folder / 'kuro_veil.ico'},0", str(tmp_path)]
-    assert [text.casefold() for text in found] == [text.casefold() for text in expected]
+    assert read_shortcut(link) == [text.casefold() for text in expected]
 
 
 @pytest.fixture

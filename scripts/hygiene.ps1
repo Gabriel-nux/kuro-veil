@@ -19,3 +19,24 @@ function Find-PrivateWord([string[]]$Files, [string[]]$Words, [string[]]$Imposed
         }
     }
 }
+
+# Text files that are not UTF-8 with LF, or that hold an emoji.
+function Find-BadText([string[]]$Files) {
+    $strict = [Text.UTF8Encoding]::new($false, $true)
+    foreach ($file in $Files) {
+        if ($file -match '\.(gif|ico|png)$' -or -not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+        $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $file).ProviderPath)
+        try { $text = $strict.GetString($bytes) } catch { "${file}: not UTF-8"; continue }
+        if ($text.Contains("`r")) { "${file}: CR" }
+        if ($text -match '[\uD83C-\uD83E][\uDC00-\uDFFF]|\uFE0F') { "${file}: emoji" }
+    }
+}
+
+# Commits by anyone but the author, or that credit someone else. Each one is "hash|author|committer|message".
+function Find-ForeignCommit([string[]]$Commits, [string]$Author) {
+    foreach ($commit in $Commits) {
+        $hash, $by, $committer, $message = $commit -split '\|', 4
+        if ($by -cne $Author -or $committer -cne $Author) { "${hash}: identity" }
+        if ($message -match '(?m)^\s*[A-Za-z]+(-[A-Za-z]+)*-by:') { "${hash}: credit" }
+    }
+}

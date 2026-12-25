@@ -25,18 +25,10 @@ def test_the_old_name_of_the_hook_is_gone():
 
 if SHELL:
 
-    def find(folder, imposed=(), words=("acme", "jo do")):
-        def listed(values):
-            return "@(" + ", ".join("'" + v.replace("'", "''") + "'" for v in values) + ")"
-
-        files = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
-        given = " ".join(map(listed, (files, words, imposed)))
-        line = (
-            f". '{SCRIPT}'; $found = @(Find-PrivateWord {given}); "
-            "ConvertTo-Json -Compress -InputObject $found"
-        )
+    def powershell(folder, line):
+        command = f". '{SCRIPT}'; $found = @({line}); ConvertTo-Json -Compress -InputObject $found"
         done = subprocess.run(
-            [SHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", line],
+            [SHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
             cwd=folder,
             capture_output=True,
             text=True,
@@ -44,6 +36,14 @@ if SHELL:
         )
         assert done.stderr == ""
         return json.loads(done.stdout)
+
+    def find(folder, imposed=(), words=("acme", "jo do")):
+        def listed(values):
+            return "@(" + ", ".join("'" + v.replace("'", "''") + "'" for v in values) + ")"
+
+        files = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+        given = " ".join(map(listed, (files, words, imposed)))
+        return powershell(folder, f"Find-PrivateWord {given}")
 
     def test_an_imposed_name_covers_itself_and_nothing_else(tmp_path):
         (tmp_path / "src").mkdir()
@@ -67,6 +67,34 @@ if SHELL:
         left = [f"src/a.py:{n}" for n in (2, 3, 4, 5, 7, 9)]
         assert find(tmp_path, imposed) == [*left, "src/b.py:1"]
         assert find(tmp_path, ["src: ACME_DIR", "src/*: ACME_DIR", "ACME_DIR"]) == find(tmp_path)
+
+    def test_text_that_is_not_plain_utf_8_with_lf_is_found(tmp_path):
+        contents = {
+            "good.md": "caf\u00e9 \u25cf \u2588\n".encode(),
+            "crlf.md": b"a\r\n",
+            "latin.md": b"caf\xe9\n",
+            "cat.md": "\U0001f408\n".encode(),
+            "logo.png": b"\x89PNG\r\n",
+        }
+        for name, data in contents.items():
+            (tmp_path / name).write_bytes(data)
+        listed = ", ".join(f"'{name}'" for name in [*contents, "gone.md"])
+        assert powershell(tmp_path, f"Find-BadText @({listed})") == [
+            "crlf.md: CR",
+            "latin.md: not UTF-8",
+            "cat.md: emoji",
+        ]
+
+    def test_commits_by_others_are_found(tmp_path):
+        commits = [
+            "1|Me <m@x>|Me <m@x>|fix: a | b, seen by: nobody",
+            "2|Other <o@x>|Me <m@x>|fix",
+            "3|Me <m@x>|me <m@x>|fix",
+            "4|Me <m@x>|Me <m@x>|fix\n\nCo-Authored" + "-By: Other <o@x>",
+        ]
+        listed = ", ".join(f"'{commit}'" for commit in commits)
+        found = powershell(tmp_path, f"Find-ForeignCommit @({listed}) 'Me <m@x>'")
+        assert found == ["2: identity", "3: identity", "4: credit"]
 
     def test_the_old_name_of_the_hook_would_be_caught(tmp_path):
         variable = f"{CLIENT.upper()}_PROJECT_DIR"

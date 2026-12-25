@@ -75,24 +75,8 @@ finally {
     Remove-Item $logs -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-$files = @(git ls-files --cached --others --exclude-standard)
-$crlf = @($files | Where-Object { $_ -notmatch '\.(gif|ico)$' } | Where-Object { (Test-Path -LiteralPath $_) -and [IO.File]::ReadAllText((Join-Path $root $_)).Contains("`r") })
-Write-Output ('{0,-14} {1}  {2} files' -f 'line endings', $(if ($crlf) { 'FAIL' } else { 'ok  ' }), $files.Count)
-if ($crlf) { $failed += 'line endings'; $crlf }
-
-# Optional private word list, one per line, that must never reach the repository.
-. (Join-Path $PSScriptRoot 'hygiene.ps1')
-$words = Join-Path $root 'hygiene.local.txt'
-$names = Join-Path $root 'hygiene.imposed.local.txt'
-if (Test-Path $words) {
-    $terms = @(Get-Content $words | Where-Object { $_.Trim() })
-    $imposed = @(if (Test-Path $names) { Get-Content $names -Encoding UTF8 | Where-Object { $_.Trim() } })
-    $hits = @(Find-PrivateWord $files $terms $imposed)
-    $log = @(git log --all --format='%an %ae %cn %ce %B')
-    $hits += @($log | Select-String -SimpleMatch -Pattern $terms | ForEach-Object { "history:$($_.LineNumber)" })
-    Write-Output ('{0,-14} {1}  {2} imposed names' -f 'hygiene', $(if ($hits) { 'FAIL' } else { 'ok  ' }), $imposed.Count)
-    if ($hits) { $failed += 'hygiene'; $hits }
-}
+& (Join-Path $PSScriptRoot 'check_hygiene.ps1')
+if ($LASTEXITCODE) { $failed += 'hygiene' }
 
 Write-Output "accepted: $accepted (Pillow, tools only)"
 Pop-Location
