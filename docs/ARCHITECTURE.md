@@ -23,7 +23,7 @@ flowchart LR
 | `detectors.py` | Patterns and scanners that yield `(start, end)` | No |
 | `strict_pii.py` | Detectors that need context, only for `--strict-pii` | No |
 | `sanitizer.py` | Span merging, placeholders, `restore`, map format | No |
-| `config.py` | Schema validation and regex cost analysis | No |
+| `config.py` | Schema validation, regex cost analysis, and saving the settings of the console | `.kuroveil.yaml` |
 | `io_safety.py` | Paths, limits, decoding, atomic writes | Files |
 | `win32.py` | Console, clipboard, and file security through `ctypes` | Windows API |
 | `processes.py` | The only module that starts a process | Yes |
@@ -100,7 +100,8 @@ therefore proportional to the input size.
 | Sensitive text passed as an argument | Error messages go through the sanitizer first |
 | Input with NUL bytes or over the size limit | Refused; in directory mode a binary file is skipped, reported, and not copied |
 | UTF-16 with a byte order mark | Decoded, scanned, and written back as UTF-16 |
-| `.kuroveil.yaml` present without PyYAML | Refused, instead of scanning without the rules |
+| `.kuroveil.yaml` written by hand, without PyYAML | Refused, instead of scanning without the rules |
+| `.kuroveil.yaml` that is a link, read-only, or invalid | Never replaced by the Config screen |
 | Truncated private key | Header and remaining body are masked |
 | `restore -o` | The file is created owner-only, since it holds original values again |
 
@@ -203,46 +204,45 @@ on whole arrays:
 
 1. Undo an exact enlargement of the pixel art, and flood-fill the dark backdrop (`--black-threshold`)
    from the border. Black fur inside the body is not connected to it, so it stays.
-2. Blend neighboring frames to reach 24 per second without changing the speed.
-3. Average the area under each cell. A cell is twice as tall as it is wide, and the cat keeps its
-   proportions inside the canvas of the preset. A cubic mean of the brightness keeps the thin rim.
-4. Map the Rec. 601 luma to a ramp of 70 characters, from `.` to `$`.
-5. Run a 3x3 Sobel filter. Above `--edge-threshold`, the cell gets the stroke that follows the edge:
-   `-`, `|`, `/`, or `\`.
-6. Raise the dark colors (`--lift`, `--saturation`) without changing their hue. Vivid areas inside the
-   body (eyes, ears, and gem) snap to a few exact purples. Purple that reaches the outline is rim
-   light, and keeps its strokes.
-7. Hold a cell until it changes enough to matter. Otherwise the shading would shimmer.
-8. Reduce the colors to a palette of 52, and store each unique row once, as text plus runs such as
-   `12a3b`. The player paints a row the first time it is shown.
+2. Crop to the cat, with no margin, and fit him to a grid of square pixels, two in each character.
+3. Average the hue under each pixel, with more weight on the bright ones, so the thin rim is not lost
+   beside the dark fur. Take the brightness from a Lanczos filter (`--sharpness`). Applied to each
+   channel, that filter would leave halos of other hues.
+4. Raise the dark tones (`--lift`, `--gamma`). Vivid areas inside the body (eyes, ears, and gem) keep
+   their own color.
+5. Hold a pixel until it changes enough to matter. Otherwise the shading would shimmer.
+6. Reduce the colors to a palette of 62, one ASCII letter or digit each. XOR every frame with the one
+   before, which leaves mostly zeros, and store the result with zlib and base 85.
 
-| Preset | Characters | Where |
-|---|---|---|
-| `COMPACT` | 24 x 12 | Summaries, and the console in small windows |
-| `HEADER` | 34 x 16 | The console from 96 x 28, and `--animate` |
-| `STAGE` | 48 x 23 | `mascot` and module `[06]` in a 120 x 30 window |
-| `SHOWCASE` | 84 x 40 | `mascot` and module `[06]` in a large window |
+The program undoes the last step the first time a size is shown, which takes about 5 ms for the largest
+one. Rows that repeat between frames are kept once, and each is painted once.
+
+| Preset | Characters | Pixels | Where |
+|---|---|---|---|
+| `TINY` | 20 x 12 | 20 x 24 | The console in windows of 24 or 25 lines |
+| `COMPACT` | 23 x 14 | 23 x 28 | Summaries, and the console from 26 lines |
+| `HEADER` | 30 x 18 | 30 x 36 | The console from 87 x 30, and `--animate` |
+| `STAGE` | 46 x 28 | 46 x 56 | `mascot` and module `[06]` in a 120 x 30 window |
+| `SHOWCASE` | 53 x 32 | 53 x 64 | `mascot` and module `[06]` from 34 lines |
 
 ```sh
 pip install -e ".[tools]"
 python tools/bake_mascot.py path/to/mascot.gif --export-gif --export-ico
 ```
 
-
 `--export-gif` draws the animation of the README off screen, and `--export-ico` makes the icon.
 
 ## Duo pipeline
 
-`tools/draw_duo.py` draws Kuro and the fox from shapes written in the file. It reads no picture. ASCII
-shading turns a small figure into noise, so this one is pixel art with flat colors:
+`tools/draw_duo.py` draws Kuro and the fox from shapes written in the file. It reads no picture:
 
 1. Each part (tail, body, legs, head) is painted on a canvas 12 times finer than the pixels.
 2. A pixel takes the ink that covers most of it. Colors are never mixed, so the edges stay sharp.
 3. The part gets a rim one pixel wide: light above, darker below, and a softer line over other parts.
 4. Eyes, noses, and the padlock are set pixel by pixel, with a version for each size.
 
-`duo.py` puts two pixels in each character: `▀` in the color of the upper one over the color of the lower
-one. Without color, the bright inks alone pick between a space, `▀`, `▄`, and `█`, which every console
+`mascot.py` paints both the same way, with two pixels in each character: `▀` in the color of the upper one
+over the color of the lower one. Without color, the bright inks alone pick between a space, `▀`, `▄`, and `█`, which every console
 code page has. There are 16 frames of 0.15 seconds, in 30 x 10, 48 x 16, and 80 x 26 characters.
 
 ```sh

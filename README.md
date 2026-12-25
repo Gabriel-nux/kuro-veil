@@ -12,7 +12,8 @@ returns.
 
 - **Offline.** No network code and no telemetry. [Tests prove it](#100-offline-guarantee).
 - **Standard library only.** No runtime dependencies. Python 3.10+, or one `.exe` on Windows.
-- **`--strict-pii`** also masks names, addresses, phones, and Brazilian documents.
+- **26 detectors**, from cards and IBANs to cloud keys. **`--strict-pii`** makes them 40, with names,
+  addresses, phones, and Brazilian, US, and UK documents.
 - **`--vault NAME`** keeps the originals of a whole task in one private file on your machine.
 - **The Guard** stops a prompt, a file read, or a command with sensitive data in a coding session,
   before it is sent. [It has limits](#limits).
@@ -145,7 +146,7 @@ Off by default, because these need context and can be wrong more often:
 | Full names | `NAME` | A field such as `nome completo`, `titular`, or `full name` |
 
 Everything the default mode masks stays masked. The console and the Guard never turn it on by
-themselves.
+themselves. `strict_pii: true` in [`.kuroveil.yaml`](#configuration) turns it on for a folder.
 
 ## Guard
 
@@ -200,7 +201,7 @@ The Guard and the vaults keep their files in `%LOCALAPPDATA%\KuroVeil-state` on 
 Run `kuro-veil` with no arguments in a terminal, or `kuro-veil menu` from anywhere.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Gabriel-nux/kuro-veil/main/docs/assets/demo-console.gif" width="820" alt="The console: Kuro moves beside the logo, the list of modules, and the session log. Then the Guard screen, where Kuro and a fox toss a padlock">
+  <img src="https://raw.githubusercontent.com/Gabriel-nux/kuro-veil/main/docs/assets/demo-console.gif" width="820" alt="The console: Kuro moves beside the logo, over the list of modules and the session log. The Config screen turns --strict-pii on, the home screen counts 40 active detectors, and Kuro fills the window">
 </p>
 
 | Module | What it does |
@@ -211,9 +212,15 @@ Run `kuro-veil` with no arguments in a terminal, or `kuro-veil menu` from anywhe
 | `[04]` Unveil / restore | Puts the originals back, on the clipboard or in a file |
 | `[05]` Audit scan | Lists files, entity types, and counts, and changes nothing |
 | `[06]` Mascot & detectors | Shows Kuro up close and every active detector |
+| `[07]` Config | Turns `--strict-pii`, the animation, and each detector on or off |
 
-Move with the arrows or `j`/`k`, run with Enter or `1` to `6`, and leave with `q`. Press `a` or
+Move with the arrows or `j`/`k`, run with Enter or `1` to `7`, and leave with `q`. Press `a` or
 pass `--no-anim` for a still screen. `kuro-veil menu --no-color` and `NO_COLOR=1` drop the colors.
+
+Press `c` for the Config screen. Space or Enter flips the selected option, and the text beside the list
+says what that changes. Nothing changes until you press `p`, for this session only, or `s`, which
+writes [`.kuroveil.yaml`](#configuration) in the working directory. `r` selects the defaults. The home
+screen always shows how many detectors are active, and where the settings come from.
 
 Press `g` for the [Guard](#guard). Its state stays in the top right corner of every screen.
 
@@ -278,10 +285,13 @@ If you set `args`, end the list with `"--"`, so a file named like an option is s
 
 ### Configuration
 
-An optional `.kuroveil.yaml` in the working directory (`pip install "kuro-veil[config]"`):
+An optional `.kuroveil.yaml` in the working directory. The Config screen of the console writes it, or
+write it by hand:
 
 ```yaml
 version: 1
+strict_pii: false              # true is the same as --strict-pii
+animation: true                # false keeps the console still
 allow: [support@example.com]   # values that may pass through
 disable: [IP]                  # built-in detectors to turn off
 rules:
@@ -294,6 +304,10 @@ rules:
 
 Quantifiers must be bounded (`{1,64}` instead of `+`), so a rule cannot stall the scan. When
 a config turns detection down, kuro-veil says so on `stderr`. Use `--no-config` to ignore it.
+
+A file saved by the console needs nothing else. One written by hand needs PyYAML: `pip install
+"kuro-veil[config]"`. Saving keeps `allow` and `rules`, but not the comments. The Guard ignores this
+file, so a project cannot weaken it.
 
 ## Why not just regex?
 
@@ -318,19 +332,20 @@ This is tested, not promised:
   library modules. No `socket`, `http`, `urllib`, or third-party client can get in.
 - Another test runs the real commands under a Python **audit hook** that aborts the process
   if a socket is ever touched.
-- There are no runtime dependencies. PyYAML is optional and only reads `.kuroveil.yaml`.
+- There are no runtime dependencies. PyYAML is optional and only reads a `.kuroveil.yaml`
+  written by hand.
 
 See [`tests/test_offline.py`](https://github.com/Gabriel-nux/kuro-veil/blob/main/tests/test_offline.py).
 
 ## Benchmarks
 
-Measured on 2026-12-24 on an 8-core desktop with Windows 10 and Python 3.13, over 202 inputs of
+Measured on 2026-12-25 on an 8-core desktop with Windows 10 and Python 3.13, over 220 inputs of
 50,000 characters built to be slow, 6 runs each:
 
-| Mode | Median | 95th percentile | Slowest of 1,212 runs |
+| Mode | Median | 95th percentile | Slowest of 1,320 runs |
 |---|---|---|---|
-| Default | 7.7 ms | 25.9 ms | 35.0 ms |
-| `--strict-pii` | 11.2 ms | 28.7 ms | 46.5 ms |
+| Default | 7.7 ms | 25.2 ms | 46.4 ms |
+| `--strict-pii` | 11.3 ms | 28.4 ms | 44.8 ms |
 
 The target is a 95th percentile under 40 ms. The engine was also compared with the simpler one it
 replaced, on 36,153 random texts and in both modes: 0 differences. `pytest tests/test_linearity.py`
@@ -351,16 +366,16 @@ checks the time budget on your machine.
 
 ## Kuro
 
-Kuro is a pixel art animation turned into ASCII: the brightness of each cell picks a character from
-a ramp of 70, a Sobel filter draws the outlines with `-`, `|`, `/`, and `\`, and 24-bit color does
-the rest. He comes in four sizes, up to 84 x 40, and the largest one that fits is shown at 24 frames
-per second. The background stays transparent, and `NO_COLOR=1` keeps the same characters. The frames
-ship as plain Python, so no image library is needed at runtime. Add `--animate` to any command to see him move next to the
-summary, or run `kuro-veil mascot`. The terminal is restored on exit, Ctrl+C, and `SIGTERM`.
+Kuro is pixel art made of half blocks: each character holds two square pixels in 24-bit color, one over
+the other. He comes in five sizes, from 20 x 24 to 53 x 64 pixels, and the largest one that fits is
+shown. The background stays transparent. With `NO_COLOR=1` only the outline and the bright parts are
+drawn, and where the output cannot take block characters, the outline uses plain ASCII. The frames ship
+compressed in 60 KB of plain Python, so no image library is needed at runtime. Add `--animate` to any
+command to see him move next to the summary, or run `kuro-veil mascot`. The terminal is restored on
+exit, Ctrl+C, and `SIGTERM`.
 
 While the Guard is on, Kuro and a fox toss a padlock on its screen, and on the home screen from 120
-columns. They are pixel art made of half blocks, in three sizes up to 80 x 26. With `NO_COLOR=1` only
-the outline and the bright parts are drawn.
+columns. They are drawn the same way, in three sizes up to 80 x 26 characters.
 
 ## Learn more
 

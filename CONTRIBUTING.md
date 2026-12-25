@@ -63,7 +63,7 @@ that can be thrown away.
 The package runs on the standard library alone, and a change that adds a dependency is not accepted.
 Whoever installs a tool that sees their secrets should only have to trust one project.
 
-- PyYAML is optional, behind the `config` extra, and only reads `.kuroveil.yaml`.
+- PyYAML is optional, behind the `config` extra, and only reads a `.kuroveil.yaml` written by hand.
 - Tools for tests, builds, and artwork go in the other extras of `pyproject.toml`, and never into
   `src/kuro_veil/`.
 - **No network code.** A test walks the syntax tree of the package and fails on any import outside a

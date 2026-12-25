@@ -3,7 +3,7 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/).
 
-## [0.2.0] - 2026-12-24
+## [0.2.0] - 2026-12-25
 
 ### Added
 
@@ -13,9 +13,15 @@ project uses [Semantic Versioning](https://semver.org/).
 - `kuro-veil-setup.exe`, a Windows installer that needs neither Python nor administrator rights. It
   checks every file against its SHA-256, adds shortcuts and a `PATH` entry, and undoes everything if
   any step fails.
-- `kuro-veil mascot` shows the largest Kuro that fits, up to 84 x 40 characters.
+- A Config screen in the console, on `7` or `c`. It turns `--strict-pii`, the animation, and each
+  detector on or off, with a short description of each. Changes apply to the session or are saved to
+  `.kuroveil.yaml`, which now takes `strict_pii` and `animation` too. A saved file needs no PyYAML.
+- `IBAN`: bank accounts of the 89 countries in the IBAN registry, by country, exact length, format, and
+  modulo 97. With it, 26 detectors are on by default.
+- `kuro-veil mascot` shows the largest Kuro that fits, up to 53 x 64 pixels.
 - `--strict-pii` also masks Pix keys, phone numbers, Brazilian ID cards, driving licenses, and postal
-  codes, street addresses, and full names. It is off by default.
+  codes, US Social Security and UK National Insurance numbers, street addresses, and full names. It is
+  off by default, and adds 14 detectors.
 - The Guard: a hook that blocks prompts, file reads, searches, and Bash and PowerShell commands with
   sensitive data before a coding session sends or runs them. Turn it on with `g` in the console or
   `kuro-veil guard on`. Coverage is partial: the output of commands and other tools are not checked.
@@ -36,8 +42,10 @@ project uses [Semantic Versioning](https://semver.org/).
 - Uninstalling goes on to the end when a folder of the Start menu or the Desktop is missing, and never
   says that nothing was changed after removing something. Doing it again is harmless.
 - While the Guard is on, Kuro has company: a fox, drawn with half blocks in 24-bit color.
-- Kuro has a new look. He is drawn in ASCII at 24 frames per second, with directional outlines and
-  24-bit color over a transparent background. Without color, the characters are the same.
+- Kuro has a new look: pixel art made of half blocks, in 24-bit color over a transparent background,
+  at the speed of the original animation. Without color he is an outline, and where block characters
+  cannot be written, the outline is plain ASCII.
+- The full home screen opens from 80 x 24, instead of 84 x 24.
 - While the console or an animation is on screen, the Windows console uses UTF-8. The previous code
   pages and window title come back at the end.
 
