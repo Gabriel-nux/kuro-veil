@@ -17,10 +17,11 @@ from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, TextIO
 
 from . import __version__, cli, duo, guard_setup, io_safety, keyboard, mascot, theme
-from .config import CONFIG_NAME, Config
+from .config import CONFIG_NAME, Config, Settings, save_config
 from .detectors import BUILTIN, LABELS
 from .errors import KuroVeilError
 from .sanitizer import Sanitizer
+from .strict_pii import STRICT, STRICT_LABELS
 
 ENTER = "\x1b[?1049h" + mascot.HIDE_CURSOR + "\x1b[?7l"
 LEAVE = mascot.SYNC_OFF + theme.RESET + "\x1b[?7h" + mascot.SHOW_CURSOR + "\x1b[?1049l"
@@ -63,6 +64,50 @@ DETECTORS = {
     "DB_URL": ("Database URLs", "scheme"),
     "URL_CREDENTIAL": ("user:password in URLs", "structure"),
     "SECRET": ("Values beside a telling key", "key name"),
+}
+STRICT_DETECTORS = {
+    "PIX_KEY": ("Pix keys", "field name and shape"),
+    "PHONE": ("Phone numbers", "area or country code"),
+    "RG": ("Brazilian ID cards", "field name and shape"),
+    "CNH": ("Brazilian driving licenses", "field name, check digits"),
+    "CEP": ("Brazilian postal codes", "field name and shape"),
+    "US_SSN": ("US Social Security numbers", "field name, assigned ranges"),
+    "UK_NINO": ("UK National Insurance", "field name, HMRC prefixes"),
+    "ADDRESS": ("Street addresses", "street type or field name"),
+    "NAME": ("Full names", "field name"),
+}
+
+# What each switch of the CONFIG screen changes in practice, in two short lines.
+OPTIONS = {
+    "STRICT PII": (
+        "Also mask names, phones, addresses, and IDs",
+        "found by context, such as US_SSN and UK_NINO.",
+    ),
+    "ANIMATION": (
+        "Move Kuro and the light effects. Off keeps",
+        "the screen still, and uses less CPU.",
+    ),
+    "PRIVATE_KEY": ("Mask PEM and PGP private keys, even when", "the block is cut in half."),
+    "DB_URL": ("Mask database URLs whole: user, password,", "host, and name."),
+    "JWT": ("Mask JSON Web Tokens, which often carry a", "live session."),
+    "AWS_KEY": ("Mask AWS access key IDs, such as the ones", "that start with AKIA or ASIA."),
+    "GITHUB_TOKEN": ("Mask GitHub tokens of every kind, classic", "and fine-grained."),
+    "API_KEY": ("Mask keys of known services, found by", "their prefix and length."),
+    "AUTH_TOKEN": ("Mask what follows Authorization and Bearer", "in headers and commands."),
+    "CPF": ("Mask Brazilian individual IDs whose two", "check digits match."),
+    "CNPJ": ("Mask Brazilian company IDs, numeric or", "not, whose check digits match."),
+    "CREDIT_CARD": (
+        "Mask card numbers with a known prefix, the",
+        "right length, and a valid Luhn digit.",
+    ),
+    "IBAN": (
+        "Mask bank accounts of the 89 countries in",
+        "the IBAN registry, checked by modulo 97.",
+    ),
+    "EMAIL": ("Mask e-mail addresses. To let one through,", "list it under 'allow' in the file."),
+    "IP": ("Mask IPv4 and IPv6 addresses. Loopback and", "0.0.0.0 always stay."),
+    "URL_CREDENTIAL": ("Mask user:password in any URL, and keep", "the rest of the address."),
+    "SECRET": ("Mask values beside a telling key, such as", "password=, token:, or --api-key."),
 }
 
 
@@ -121,7 +166,16 @@ MODULES = (
         ),
         "kuro-veil mascot",
     ),
+    Module(
+        "CONFIG",
+        (
+            "Choose what is masked, for this session or in",
+            f"a {CONFIG_NAME} file. Press c from here.",
+        ),
+        f"kuro-veil --config {CONFIG_NAME} in.log",
+    ),
 )
+CONFIG = len(MODULES) - 1
 
 GUARD_COLORS = {
     guard_setup.OFF: theme.MUTED,
@@ -132,6 +186,7 @@ GUARD_COLORS = {
 }
 GUARD_SCOPES = (("1", "folder", "THIS FOLDER"), ("2", "user", "ALL PROJECTS"))
 
+KNOWN = frozenset((*LABELS, *STRICT_LABELS))
 _HINT = re.compile(r"\[[^\]]+\]")
 
 
@@ -148,6 +203,21 @@ class Job:
     results: list[cli.Masked]
     counts: Counter[str]
     elapsed: float
+
+
+def _enabled(settings: Settings, name: str) -> bool:
+    if name == "STRICT PII":
+        return settings.strict_pii
+    return settings.animation if name == "ANIMATION" else name not in settings.disabled
+
+
+def _toggled(settings: Settings, name: str) -> Settings:
+    if name == "STRICT PII":
+        return settings._replace(strict_pii=not settings.strict_pii)
+    if name == "ANIMATION":
+        return settings._replace(animation=not settings.animation)
+    off = {name}.symmetric_difference(settings.disabled)
+    return settings._replace(disabled=tuple(label for label in LABELS if label in off))
 
 
 def summarize(counts: Counter[str]) -> str:
@@ -171,6 +241,7 @@ class Console:
         self.history: deque[str] = deque(maxlen=50)
         self.config: Config | None = Config()
         self.config_name = "DEFAULT"
+        self.override: Settings | None = None
         self._started = clock()
         self._shown: list[str] = []
         self._shown_size: tuple[int, int] = (0, 0)
@@ -183,6 +254,7 @@ class Console:
             self.unveil,
             self.audit,
             self.gallery,
+            self.configure,
         )
 
     @property
@@ -218,8 +290,10 @@ class Console:
 
     def _veil(self, text: str) -> str:
         """Mask text for the screen alone: 'allow' and 'disable' do not apply here."""
-        custom = [d for d in (self.config or Config()).detectors if d not in BUILTIN]
-        return Sanitizer([*custom, *BUILTIN]).sanitize(text)[0]
+        active = (self.config or Config()).detectors
+        extra = [d for d in active if d not in BUILTIN and d not in STRICT]
+        strict = STRICT if STRICT[0] in active else ()
+        return Sanitizer([*extra, *BUILTIN, *strict]).sanitize(text)[0]
 
     def display(self, text: object) -> str:
         # Escapes go first: they could split a secret in two and hide it from the detectors.
@@ -317,7 +391,7 @@ class Console:
         for entry in list(self.history)[-count:]:
             stamp, _, rest = entry.partition(" ")
             source, mark, message = rest.partition(" :: ")
-            words = [self.theme.label(w) if w in LABELS else w for w in re.split(r"(\W+)", message)]
+            words = [self.theme.label(w) if w in KNOWN else w for w in re.split(r"(\W+)", message)]
             body = self.theme.paint(source, theme.LILAC) + mark + "".join(words)
             lines.append(self.theme.paint(stamp, theme.SLATE) + " " + body)
         return lines or [self.theme.paint("no actions yet", theme.SLATE)]
@@ -326,6 +400,7 @@ class Console:
         paint = self.theme.paint
         config = self.config
         count = f"{len(config.detectors)} ACTIVE" if config else "UNAVAILABLE"
+        count += ", STRICT PII ON" if config and config.strict_pii else ""
         color = theme.CORAL if config is None else theme.AMBER if config.disabled else theme.CYAN
         python = f"PYTHON {sys.version_info.major}.{sys.version_info.minor}, NO DEPENDENCIES"
         rows = (
@@ -426,7 +501,8 @@ class Console:
         bottom = f"╰{'─' * (left - 2)}╯ ╰{'─' * (right - 2)}╯"
         body.append(paint(bottom, theme.SLATE))
         state = "Off" if self.animate else "On"
-        hints = f"[↑↓/jk] Move  [Enter] Run  [1-6] Quick  [a] Anim {state}  [q] Quit"
+        config = "  [c] Config" if cols > 90 else ""
+        hints = f"[↑↓/jk] Move  [Enter] Run  [1-7] Quick{config}  [a] Anim {state}  [q] Quit"
         return [
             *header,
             self.theme.scanner(cols, 2 * tick),
@@ -449,7 +525,7 @@ class Console:
             self._command(module.command),
         ]
         extra += self._history(min(5, self.rows - len(head) - len(extra) - 1))
-        status = self._status("[Enter] Run  [1-6] Quick  [a] Anim  [q] Quit")
+        status = self._status("[Enter] Run  [1-7] Quick  [c] Config  [a] Anim  [q] Quit")
         return [*[*head, *extra][: max(0, self.rows - 1)], status]
 
     def _page(self, title: str, body: Sequence[str], hints: str) -> list[str]:
@@ -657,8 +733,12 @@ class Console:
         except KuroVeilError:
             self.config, self.config_name = None, "INVALID"
             raise
-        self.config = config
         self.config_name = CONFIG_NAME if os.path.lexists(CONFIG_NAME) else "DEFAULT"
+        if self.override == config.settings:
+            self.override = None
+        if self.override is not None:
+            config, self.config_name = config.adjusted(self.override), "THIS SESSION, NOT SAVED"
+        self.config = config
         return config
 
     def _mask(self, options: Any, text: str | None = None) -> Job:
@@ -862,7 +942,7 @@ class Console:
         def scan() -> Counter[tuple[Path, str]]:
             cli.validate(options)
             config = self._refresh_config(options)
-            sanitizer = Sanitizer(config.detectors, config.allow)
+            sanitizer = cli.new_sanitizer(options, config)
             return Counter((p, label) for p, _, label in cli.findings(options, sanitizer))
 
         noted = len(self.history)
@@ -1048,17 +1128,137 @@ class Console:
             for label in LABELS
         ]
         rows += [
-            (self.theme.label(label), on, "Custom rule", CONFIG_NAME)
-            for label in active
-            if label not in LABELS
+            (self.theme.label(rule.name), on, "Custom rule", CONFIG_NAME) for rule in config.rules
+        ]
+        strict = on if config.strict_pii else self.theme.paint("OFF", theme.MUTED)
+        rows += [
+            (self.theme.label(label), strict, *STRICT_DETECTORS[label]) for label in STRICT_LABELS
         ]
         return self._table(("ENTITY", "STATE", "COVERS", "CONFIRMED BY"), rows)
+
+    def configure(self) -> None:
+        """Edit a draft of the settings. Nothing changes until it is applied or saved."""
+        title, names = MODULES[CONFIG].title, tuple(OPTIONS)
+        load = lambda: self._refresh_config(cli.sanitize_options())  # noqa: E731
+        config = self.attempt(title, "CONFIG", load, sweep=False)
+        before = draft = config.settings._replace(animation=self.animate)
+        chosen, note = 0, ""
+
+        def render() -> list[str]:
+            nonlocal before, draft
+            if self.animate != before.animation:  # the key [a] works here too
+                before, draft = (s._replace(animation=self.animate) for s in (before, draft))
+            return self._config_page(title, chosen, before, draft, note)
+
+        while True:
+            key = self.key(render)
+            if key in ("up", "k", "down", "j"):
+                chosen = (chosen + (1 if key in ("down", "j") else -1)) % len(names)
+            elif key in (" ", "enter"):
+                draft, note = _toggled(draft, names[chosen]), ""
+            elif key == "r":
+                draft, note = Settings(), "Defaults are selected. Apply or save them."
+            elif key == "p" or (key == "s" and self._save_settings(title, draft)):
+                self.override = draft if key == "p" else None
+                self.animate = draft.animation
+                config = self.attempt(title, "CONFIG", load, sweep=False)
+                before = draft = config.settings
+                note = "Applied to this session." if key == "p" else f"Saved to {CONFIG_NAME}."
+                what = "applied" if key == "p" else "saved"
+                self.log("CONFIG", f"{what}, {len(config.detectors)} detectors active")
+            elif key in ("b", "q", "esc"):
+                if draft == before:
+                    return
+                body = ["The changes were neither applied nor saved."]
+                hints = "[y] Apply to this session  [n] Discard  [Esc] Keep editing"
+                with suppress(_Back):
+                    if self.show(title, body, hints, accept="yn") == "n":
+                        return
+                    self.override, self.animate = draft, draft.animation
+                    config = self.attempt(title, "CONFIG", load, sweep=False)
+                    self.log("CONFIG", f"applied, {len(config.detectors)} detectors active")
+                    return
+
+    def _save_settings(self, title: str, draft: Settings) -> bool:
+        """Write the file with the allowed values and the rules it has now."""
+
+        def current() -> Config:
+            with redirect_stderr(io.StringIO()):
+                return cli.load_config(cli.sanitize_options())
+
+        with suppress(_Back):
+            config = self.attempt(title, "CONFIG", current, sweep=False)
+            if os.path.lexists(CONFIG_NAME):
+                kept = f"{len(config.allow)} allowed value(s) and {len(config.rules)} rule(s) stay."
+                body = [
+                    self.theme.paint(CONFIG_NAME, theme.AMBER),
+                    "",
+                    f"It already exists and will be replaced. {kept}",
+                    "Comments in it are not kept.",
+                ]
+                if self.show(title, body, "[y] Replace  [Esc] Cancel", accept="y") != "y":
+                    return False
+            save = lambda: save_config(config.adjusted(draft), Path())  # noqa: E731
+            self.attempt(title, "CONFIG", save, sweep=False)
+            return True
+        return False
+
+    def _config_page(
+        self, title: str, chosen: int, before: Settings, draft: Settings, note: str
+    ) -> list[str]:
+        paint, names = self.theme.paint, tuple(OPTIONS)
+        room = max(1, self.rows - 5)
+        first = min(max(0, chosen - room // 2), max(0, len(names) - room))
+        menu = []
+        for index, name in enumerate(names[first : first + room], start=first):
+            here, on = index == chosen, _enabled(draft, name)
+            weaker = theme.AMBER if _enabled(Settings(), name) else theme.MUTED
+            state = paint("[ON] ", theme.GREEN) if on else paint("[OFF]", weaker)
+            edited = "*" if on != _enabled(before, name) else " "
+            pointer = paint("▸", theme.pulse(self.tick)) if here else " "
+            label = paint(f"{name:<15}", theme.TEXT if here else theme.MUTED)
+            menu.append(f"{pointer} {state} {label}{paint(edited, theme.CYAN)}")
+        name = names[chosen]
+        config = (self.config or Config()).adjusted(draft)
+        exists = os.path.lexists(CONFIG_NAME)
+        info = [
+            paint(name, theme.LILAC),
+            "",
+            *(paint(line, theme.TEXT) for line in OPTIONS[name]),
+            "",
+            f"{paint('STATE     ::', theme.SLATE)} {'ON' if _enabled(draft, name) else 'OFF'}"
+            f" (default {'ON' if _enabled(Settings(), name) else 'OFF'})",
+            f"{paint('DETECTORS ::', theme.SLATE)} {len(config.detectors)} active",
+            f"{paint('FILE      ::', theme.SLATE)} {CONFIG_NAME}{'' if exists else ' (none yet)'}",
+            f"{paint('CHANGES   ::', theme.SLATE)} "
+            f"{'not applied (*)' if draft != before else 'none'}",
+            "",
+            self._hints("[p] Apply to this session only"),
+            self._hints(f"[s] Save to {CONFIG_NAME} in this folder"),
+            self._hints("[r] Restore the defaults"),
+            "",
+            paint(note, theme.GREEN),
+        ]
+        hints = "[↑↓/jk] Move  [Space] Toggle  [p] Apply  [s] Save  [r] Defaults  [q] Back"
+        left = 28
+        if self.cols < left + 46:
+            short = [paint(line, theme.TEXT) for line in OPTIONS[name]]
+            keep = max(1, room - 3)
+            start = min(max(0, chosen - first - keep // 2), max(0, len(menu) - keep))
+            return self._page(title, [*short, "", *menu[start : start + keep]], hints)
+        edge = paint("│", theme.SLATE)
+        info += [""] * (len(menu) - len(info))
+        body = [
+            f"{theme.fit(entry, left)}{edge} {text}"
+            for entry, text in zip(menu, info[: len(menu)], strict=True)
+        ]
+        return self._page(title, body, hints)
 
     def run(self) -> None:
         notes = io.StringIO()
         with redirect_stderr(notes):
             try:
-                self._refresh_config(cli.sanitize_options())
+                self.animate &= self._refresh_config(cli.sanitize_options()).animation
             except KuroVeilError as error:
                 self.log("CONFIG", self.display(error))
         for note in notes.getvalue().splitlines():
@@ -1074,7 +1274,9 @@ class Console:
                 self.selected += 1 if key in ("down", "j") else -1
                 self.selected %= len(MODULES)
                 continue
-            if key in "123456":
+            if key == "c":
+                self.selected = CONFIG
+            elif key in "1234567":
                 self.selected = int(key) - 1
             elif key != "enter":
                 continue

@@ -11,7 +11,9 @@ import samples as s
 from test_io_safety import link_directory
 
 from kuro_veil import clipboard, keyboard, mascot, theme, tui
-from kuro_veil.detectors import LABELS
+from kuro_veil.config import CONFIG_NAME, Settings, dump_config, parse_config
+from kuro_veil.detectors import BUILTIN, LABELS
+from kuro_veil.strict_pii import STRICT, STRICT_LABELS
 
 TEXT = f"cpf {s.CPF}\nkey {s.VENDOR_KEY}\nmail {s.EMAIL}\nurl {s.DB_URL}\n"
 RAW = (s.CPF, s.VENDOR_KEY, s.EMAIL, s.DB_URL, "s3cr3t")
@@ -87,6 +89,10 @@ class Session:
 
 def test_every_detector_is_described():
     assert set(tui.DETECTORS) == set(LABELS)
+    assert set(tui.STRICT_DETECTORS) == set(STRICT_LABELS)
+    assert set(tui.OPTIONS) == {"STRICT PII", "ANIMATION", *LABELS}
+    assert all(0 < len(line) <= 46 for lines in tui.OPTIONS.values() for line in lines)
+    assert all(len(line) <= 46 for module in tui.MODULES for line in module.summary)
 
 
 @pytest.mark.parametrize(
@@ -99,9 +105,11 @@ def test_every_screen_fits_the_terminal(size, color):
     console = session.console
     console.log("CLIP", "2 API_KEY, 1 CPF")
     for session.now in (0.0, 1.3, 7.7):
+        settings = Settings(("IP",), True)
         for lines in (
             console.home(),
             console._portrait("T", 3, "[q] Back"),
+            *(console._config_page("T", i, Settings(), settings, "note") for i in (0, 9, 16)),
         ):
             console.draw(lines)
             assert len(console._shown) <= size[1]
@@ -118,9 +126,12 @@ def test_full_and_compact_layouts():
     assert "ZERO EGRESS (AST-VERIFIED)" in full.screen()
     assert shown[-1].startswith("[↑↓/jk] Move") and "AIR-GAPPED" in shown[-1]
     assert {len(line) for line in shown[13:22]} == {83}
+    assert [line[2:27].strip("│▸ ") for line in shown[14:21]] == [
+        f"[{number:02}] {module.title}" for number, module in enumerate(tui.MODULES, start=1)
+    ]
     compact = Session(cols=79, lines=24)
     compact.console.draw(compact.console.home())
-    assert "╭" not in compact.screen() and "[06]" in compact.screen()
+    assert "╭" not in compact.screen() and "[07]" in compact.screen()
 
 
 @pytest.mark.parametrize(
@@ -130,8 +141,8 @@ def test_full_and_compact_layouts():
         ((80, 26), mascot.COMPACT),
         ((80, 40), mascot.COMPACT),
         ((87, 30), mascot.HEADER),
-        ((120, 28), mascot.COMPACT),
-        ((120, 29), mascot.HEADER),
+        ((120, 29), mascot.COMPACT),
+        ((120, 30), mascot.HEADER),
     ],
 )
 def test_the_home_screen_gets_the_largest_cat_that_fits(size, preset):
@@ -178,6 +189,7 @@ def test_every_character_exists_in_consolas():
         console._compact,
         lambda: console._page("T", console._matrix(), "[q]"),
         lambda: console._portrait("T", 5, "[q]"),
+        lambda: console._config_page("T", 1, Settings(), Settings(("IP",)), "note"),
     ]
     for step in range(60):
         session.now = step * tui.TICK
@@ -248,7 +260,7 @@ if os.name == "nt":
 def test_navigation_wraps_and_quits():
     session = Session("j", "\x1b[B", "k", "k", "k", "A", "x", "q")
     session.run()
-    assert session.console.selected == 5
+    assert session.console.selected == len(tui.MODULES) - 1
     assert session.console.animate
     assert Session("\x1b").run().console.selected == 0
 
@@ -557,6 +569,123 @@ def test_weaker_config_is_announced(tmp_path):
     session = Session("6", "\t", "\t", "q", "q").run()
     assert any("disables EMAIL" in line for line in session.console.history)
     assert session.saw("OFF") and session.saw("BADGE")
+
+
+def test_config_shows_one_description_for_each_option():
+    session = Session("c", *"j" * 17, "k", "q", "q", cols=80, lines=26).run()
+    pages = [page for page in session.pages if "KURO-VEIL :: CONFIG" in page]
+    order = [*tui.OPTIONS, "STRICT PII", "SECRET"]
+    assert len(pages) == len(order) == 19
+    for page, name in zip(pages, order, strict=True):
+        [pointed] = [line for line in page.split("\n") if line.startswith("▸")]
+        assert name in pointed.split("│")[0]
+        assert all(line in page for line in tui.OPTIONS[name])
+    assert all(mark in pages[0] for mark in ("[p] Apply", "[s] Save", "[r] Restore"))
+
+
+def test_a_draft_changes_nothing_until_it_is_applied(tmp_path):
+    session = Session("7", " ", "q", "n", "q").run()
+    assert session.saw("[ON]  STRICT PII     *") and session.saw("neither applied nor saved")
+    assert session.console.config.detectors == BUILTIN
+    assert not session.console.config.strict_pii
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_leaving_with_changes_can_apply_them_or_go_back():
+    session = Session("7", " ", "q", "\x1b", "q", "y", "q").run()
+    assert session.console.config.detectors == (*BUILTIN, *STRICT)
+    home = session.pages[-1]
+    assert f"DETECTORS :: {len(BUILTIN) + len(STRICT)} ACTIVE, STRICT PII ON" in home
+    assert "CONFIG    :: THIS SESSION, NOT SAVED" in home
+
+
+def test_applied_settings_reach_every_module(board, tmp_path):
+    ssn = "219-09-" + "1234"
+    board.append(f"mail {s.EMAIL} ssn: {ssn}")
+    (tmp_path / "a.txt").write_text(f"ssn: {ssn}\n{s.EMAIL}\n")
+    off = "j" * list(tui.OPTIONS).index("EMAIL")
+    script = ("7", " ", *off, "\r", "p", "q", "1", "\r", "5", *"a.txt", "\r", "\r", "q")
+    session = Session(*script)
+    session.console.run()
+    assert board[-1] == f"mail {s.EMAIL} ssn: [US_SSN_1]"
+    assert session.saw("LEAKS DETECTED (1)") and session.saw("US_SSN")
+    assert ssn not in theme.strip_ansi(session.out.getvalue())
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["a.txt"]
+
+
+def test_saved_settings_are_read_again(tmp_path):
+    down = "j" * list(tui.OPTIONS).index("IP")
+    session = Session("c", " ", *down, " ", "s", "q", "q").run()
+    path = tmp_path / CONFIG_NAME
+    assert path.read_bytes() == dump_config(session.console.config).encode()
+    assert session.console.config.settings == Settings(("IP",), True, False)
+    active = len(BUILTIN) + len(STRICT) - 2
+    assert f"DETECTORS :: {active} ACTIVE" in session.pages[-1]
+    assert f"CONFIG    :: {CONFIG_NAME}" in session.pages[-1]
+    again = Session("q", animate=True).run()
+    assert again.console.config.settings == Settings(("IP",), True, False)
+    assert not again.console.animate
+
+
+def test_defaults_come_back_and_the_rest_of_the_file_stays(tmp_path):
+    path = tmp_path / CONFIG_NAME
+    path.write_text(
+        "# mine\nstrict_pii: true\ndisable: [CPF, IP]\nallow: [ok@example.com]\n"
+        "rules: [{name: BADGE, pattern: 'B-[0-9]{4}'}]\n"
+    )
+    session = Session("c", "r", "s", "\x1b", "s", "y", "q", "q", animate=True).run()
+    assert session.saw("1 allowed value(s) and 1 rule(s) stay")
+    assert session.saw("Comments in it are not kept")
+    saved = parse_config(path.read_text())
+    assert saved.settings == Settings()
+    assert saved.allow == ("ok@example.com",) and [r.name for r in saved.rules] == ["BADGE"]
+    assert len(saved.detectors) == len(BUILTIN) + 1
+
+
+def test_a_change_undone_by_hand_is_no_change():
+    session = Session("c", " ", " ", "q", "q").run()
+    assert not session.saw("neither applied")
+    session = Session("c", " ", "p", " ", "p", "q", "q", animate=True).run()
+    assert "CONFIG    :: DEFAULT" in session.pages[-1]
+
+
+def test_the_animation_key_works_on_the_config_screen():
+    session = Session("c", "a", "j", "j", "q", "q", animate=True).run()
+    assert not session.console.animate
+    assert not session.saw("neither applied") and session.saw("[OFF] ANIMATION")
+
+
+def test_an_invalid_file_is_never_replaced(tmp_path):
+    path = tmp_path / CONFIG_NAME
+    path.write_text("unknown: 1\n")
+    session = Session("c", "\r", "q").run()
+    assert session.saw("BLOCKED") and session.saw("accepts only")
+    assert path.read_text() == "unknown: 1\n"
+
+    path.unlink()
+    session = Session("c", " ", "s", "\r", "q", "n", "q")
+    ask = session.console._save_settings
+
+    def broken_meanwhile(*args):
+        path.write_text("unknown: 1\n")
+        return ask(*args)
+
+    session.console._save_settings = broken_meanwhile
+    session.run()
+    assert session.saw("BLOCKED") and path.read_text() == "unknown: 1\n"
+
+
+def test_a_file_that_cannot_be_written_is_reported(tmp_path):
+    path = tmp_path / CONFIG_NAME
+    path.write_text("disable: [IP]\n")
+    path.chmod(0o444)
+    try:
+        session = Session("c", " ", "s", "y", "\r", "q", "n", "q").run()
+        assert session.saw("read-only") and path.read_text() == "disable: [IP]\n"
+        assert session.console.config.settings.disabled == ("IP",)
+        assert sorted(p.name for p in tmp_path.iterdir()) == [CONFIG_NAME]
+    finally:
+        path.chmod(0o666)
 
 
 def test_gallery_runs_at_full_speed():

@@ -334,7 +334,8 @@ def load_config(options: argparse.Namespace) -> Config:
 
 
 def new_sanitizer(options: argparse.Namespace, config: Config) -> Sanitizer:
-    return Sanitizer((*config.detectors, *(STRICT if options.strict_pii else ())), config.allow)
+    strict = STRICT if options.strict_pii and not config.strict_pii else ()
+    return Sanitizer((*config.detectors, *strict), config.allow)
 
 
 def open_vault(options: argparse.Namespace, sanitizer: Sanitizer) -> None:
