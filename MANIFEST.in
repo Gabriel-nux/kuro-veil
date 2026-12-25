@@ -1,0 +1,4 @@
+# Only what is named here. Left alone, setuptools also takes whatever an older build has listed.
+global-exclude *
+include LICENSE MANIFEST.in README.md pyproject.toml
+recursive-include src/kuro_veil *.py py.typed

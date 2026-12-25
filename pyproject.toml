@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kuro-veil"
-description = "100% offline PII & secrets sanitizer CLI for AI prompts, logs, CSVs, and SQL dumps, with reversible local unmapping."
+description = "100% offline PII & secrets sanitizer CLI for prompts, logs, CSVs, and SQL dumps, with reversible local unmapping."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -20,6 +20,7 @@ classifiers = [
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -36,6 +37,8 @@ dynamic = ["version"]
 config = ["pyyaml>=6.0.2"]
 tools = ["pillow>=11", "numpy>=2.2"]
 build = ["pyinstaller>=6.20", "pyyaml>=6.0.2"]
+release = ["build>=1.2", "twine>=6.1"]
+audit = ["pip-audit>=2.9", "zizmor>=1.20"]
 dev = ["pytest>=8.3", "pyyaml>=6.0.2", "pillow>=11", "numpy>=2.2", "ruff>=0.9", "bandit>=1.8"]
 
 [project.scripts]
@@ -43,6 +46,7 @@ kuro-veil = "kuro_veil.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/Gabriel-nux/kuro-veil"
+Repository = "https://github.com/Gabriel-nux/kuro-veil"
 Issues = "https://github.com/Gabriel-nux/kuro-veil/issues"
 Changelog = "https://github.com/Gabriel-nux/kuro-veil/blob/main/CHANGELOG.md"
 

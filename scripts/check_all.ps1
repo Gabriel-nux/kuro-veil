@@ -30,6 +30,9 @@ if (Test-Path (Join-Path $root 'dist\SHA256SUMS.txt')) {
     $checks['pytest (setup)'] = @($python, '-m', 'pytest', '-ra', 'tests/check_setup.py')
 }
 else { $missing += 'executables (installer/build_windows.py)' }
+& $python -I -c "import sys; from importlib.util import find_spec as find; sys.exit(not (find('build') and find('twine')))"
+if ($LASTEXITCODE -eq 0) { $checks['pytest (package)'] = @($python, '-m', 'pytest', '-ra', 'tests/check_package.py') }
+else { $missing += 'package (pip install -e ".[release]")' }
 
 function Resolve-Tool([string]$name) {
     $command = Get-Command $name -ErrorAction SilentlyContinue
