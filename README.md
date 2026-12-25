@@ -196,32 +196,9 @@ The Guard and the vaults keep their files in `%LOCALAPPDATA%\KuroVeil-state` on 
 
 Run `kuro-veil` with no arguments in a terminal, or `kuro-veil menu` from anywhere.
 
-```text
-   -        \
-   ]-------#|              █ ▄▀  █  █  █▀▀▄  ▄▀▀▄       █   █  █▀▀▀  █  █
-   |###~{##)|              █▀▄   █  █  █▀▀▄  █  █  ▀▀▀  ▀▄ ▄▀  █▀▀   █  █
-   \\{-}][{f|       /\     ▀  ▀   ▀▀   ▀  ▀   ▀▀          ▀    ▀▀▀▀  ▀  ▀▀▀▀
-    |}[j)[}[|      /\
-    |_~[_+~+[|    |[       v0.2.0  MASK SECRETS BEFORE THEY LEAVE THIS MACHINE
-    |~i~_~i-_)\   |{
-    |+_(1?<-?1)\   \|      ENGINE    :: PYTHON 3.13, NO DEPENDENCIES
-    |<\  j-][<i>/  |)|     NETWORK   :: ZERO EGRESS (AST-VERIFIED)
-    |~|  {?+illl~|  x|     DETECTORS :: 24 ACTIVE
-    \+u |]+~__+<{XXr/      CONFIG    :: DEFAULT
-   \--rz\-//  -----
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸●╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-╭─ MODULES ────────────────╮ ╭─ CLIPBOARD VEIL ───────────────────────────────────╮
-│ ▸ [01] CLIPBOARD VEIL    │ │ Mask the text you just copied and put the clean    │
-│   [02] LIVE SANITIZER    │ │ version back, ready to paste into a prompt.        │
-│   [03] FILE / DIR SWEEP  │ │ $ kuro-veil --clip                                 │
-│   [04] UNVEIL / RESTORE  │ ├─ SESSION LOG ──────────────────────────────────────┤
-│   [05] AUDIT SCAN        │ │ [14:02:11] CLIP :: 2 API_KEY, 1 CPF                │
-│   [06] MASCOT & DETECTORS│ │ [14:03:40] AUDIT :: CLEAN                          │
-│                          │ │                                                    │
-╰──────────────────────────╯ ╰────────────────────────────────────────────────────╯
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸●╺
-[↑↓/jk] Move  [Enter] Run  [1-6] Quick  [a] Anim Off  [q/Esc] Quit AIR-GAPPED ░▒▓█▓
-```
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Gabriel-nux/kuro-veil/main/docs/assets/demo-console.gif" width="820" alt="The console: Kuro moves beside the logo, the list of modules, and the session log. Then the Guard screen, where Kuro and a fox toss a padlock">
+</p>
 
 | Module | What it does |
 |---|---|
