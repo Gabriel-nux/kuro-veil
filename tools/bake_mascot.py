@@ -34,7 +34,13 @@ CHAR_ASPECT = 0.5
 
 EYES = np.array([(0x4C, 0x1D, 0x95), (0xA8, 0x55, 0xF7), (0xC0, 0x84, 0xFC), (0xE8, 0x79, 0xF9)])
 CANVAS = (0x0D, 0x11, 0x17)
-FONTS = ("CascadiaMono.ttf", "JetBrainsMono-Regular.ttf", "consola.ttf", "DejaVuSansMono.ttf")
+FONTS = (
+    "CascadiaMono.ttf",
+    "JetBrainsMono-Regular.ttf",
+    "consola.ttf",
+    "DejaVuSansMono.ttf",
+    "Menlo.ttc",
+)
 GIF_FPS = 20
 GIF_COLORS = 48
 LAPS = 12
