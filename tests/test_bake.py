@@ -31,7 +31,8 @@ def frames(*images):
 def baked(image, preset=TINY):
     source, look = frames(image), bake.Look()
     mask = bake.body_mask(source, look.black_threshold)
-    return bake.render(source[..., :3].astype(float), mask.astype(float), preset, look)
+    accents = bake.accent_mask(source, mask).astype(float)
+    return bake.render(source[..., :3].astype(float), mask.astype(float), accents, preset, look)
 
 
 def text(cells):
@@ -52,6 +53,45 @@ def test_near_black_noise_and_transparency_are_backdrop_but_dark_fur_is_not():
     assert bake.body_mask(noisy, 6).sum() == 1
     noisy[0, 1, 1, 3] = 0
     assert not bake.body_mask(noisy, 6).any()
+
+
+def test_only_an_exact_enlargement_is_undone():
+    small = frames(scene(), scene(8))
+    large = small.repeat(4, 1).repeat(4, 2)
+    assert np.array_equal(bake.native(large), small)
+    assert bake.native(small) is small
+    large[1, 5, 5, 0] ^= 1
+    assert bake.native(large) is large
+
+
+def test_accents_are_vivid_areas_that_do_not_reach_the_outline():
+    image = scene()
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((16, 8, 63, 87), outline=PURPLE, width=3)  # rim light
+    draw.line((40, 64, 40, 80), fill=PURPLE)  # the line between two legs
+    draw.rectangle((27, 23, 31, 27), fill=(252, 248, 255))  # the light in the eye
+    source = frames(image)
+    [found] = bake.accent_mask(source, bake.body_mask(source, 6))
+    assert found[20:31, 24:35].all()
+    assert found.sum() == 11 * 11
+
+
+def test_a_tail_as_high_as_the_head_stays_out_of_the_small_icons(tmp_path):
+    image = scene(20)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((4, 10, 9, 80), fill=RIM)
+    draw.rectangle((4, 75, 40, 80), fill=RIM)
+    source = frames(image)
+    mask = bake.body_mask(source, 6)
+    accents = bake.accent_mask(source, mask)
+    bake.export_icon(source[0], mask[0], accents[0], bake.Look(), tmp_path / "cat.ico")
+    with Image.open(tmp_path / "cat.ico") as icon:
+        gaps = {}
+        for size in (32, 48):
+            icon.size = (size, size)
+            columns = (np.asarray(icon.convert("RGBA"))[: size // 3, :, 3] > 0).any(0)
+            gaps[size] = int(np.diff(np.flatnonzero(columns)).max())
+    assert gaps[32] == 1 < gaps[48]
 
 
 def test_luma_follows_rec_601():

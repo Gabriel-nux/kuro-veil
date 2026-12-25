@@ -32,7 +32,16 @@ INKS = string.ascii_letters
 LUMA = np.array([0.299, 0.587, 0.114])
 CHAR_ASPECT = 0.5
 
-EYES = np.array([(0x4C, 0x1D, 0x95), (0xA8, 0x55, 0xF7), (0xC0, 0x84, 0xFC), (0xE8, 0x79, 0xF9)])
+ACCENTS = np.array(
+    [
+        (0x4C, 0x1D, 0x95),
+        (0xA8, 0x55, 0xF7),
+        (0xC0, 0x84, 0xFC),
+        (0xD9, 0x36, 0xF4),
+        (0xE8, 0x79, 0xF9),
+        (0xEA, 0xCF, 0xFF),
+    ]
+)
 CANVAS = (0x0D, 0x11, 0x17)
 FONTS = (
     "CascadiaMono.ttf",
@@ -42,7 +51,7 @@ FONTS = (
     "Menlo.ttc",
 )
 GIF_FPS = 20
-GIF_COLORS = 48
+GIF_COLORS = 56
 LAPS = 12
 ICON_SIZES = (16, 32, 48, 256)
 
@@ -72,7 +81,7 @@ class Look:
     saturation: float = 1.2
     gamma: float = 0.7
     coverage: float = 0.45
-    eye_share: float = 0.25
+    accent_share: float = 0.25
     hold_levels: int = 4
     hold_color: int = 26
 
@@ -101,18 +110,56 @@ def load_frames(path: Path) -> np.ndarray:
     return np.stack(np.split(sheet, sheet.shape[1] // side, axis=1))
 
 
-def body_mask(frames: np.ndarray, threshold: int) -> np.ndarray:
-    """Flood-fill the dark backdrop from the border. Black fur inside the body stays."""
-    dark = (frames[..., :3].max(-1) <= threshold) | (frames[..., 3] < 128)
-    seen = np.zeros_like(dark)
-    seen[:, [0, -1]], seen[:, :, [0, -1]] = dark[:, [0, -1]], dark[:, :, [0, -1]]
+def native(frames: np.ndarray) -> np.ndarray:
+    """Undo an exact enlargement of pixel art, which only costs time and memory."""
+    height, width = frames.shape[1:3]
+    for scale in range(min(height, width) // 32, 1, -1):
+        if height % scale or width % scale:
+            continue
+        small = frames[:, ::scale, ::scale]
+        if all(
+            (np.kron(a, np.ones((scale, scale, 1), a.dtype)) == b).all()
+            for a, b in zip(small, frames, strict=True)
+        ):
+            return small
+    return frames
+
+
+def spread(seeds: np.ndarray, allowed: np.ndarray) -> np.ndarray:
+    """Everything allowed that touches a seed, directly or through its neighbors."""
+    seen = seeds & allowed
     while True:
         wide = np.pad(seen, ((0, 0), (1, 1), (1, 1)))
         grown = seen | wide[:, :-2, 1:-1] | wide[:, 2:, 1:-1] | wide[:, 1:-1, :-2]
-        grown = (grown | wide[:, 1:-1, 2:]) & dark
+        grown = (grown | wide[:, 1:-1, 2:]) & allowed
         if np.array_equal(grown, seen):
-            return ~seen
+            return seen
         seen = grown
+
+
+def body_mask(frames: np.ndarray, threshold: int) -> np.ndarray:
+    """Flood-fill the dark backdrop from the border. Black fur inside the body stays."""
+    dark = (frames[..., :3].max(-1) <= threshold) | (frames[..., 3] < 128)
+    border = np.zeros_like(dark)
+    border[:, [0, -1]] = border[:, :, [0, -1]] = True
+    return ~spread(border, dark)
+
+
+def accent_mask(frames: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Eyes, ears, and gem: vivid areas inside the body. What reaches the outline is rim light."""
+    rgb = frames[..., :3].astype(int)
+    purple = np.minimum(rgb[..., 0], rgb[..., 2]) > rgb[..., 1] + 25
+    vivid = mask & (purple | (rgb.min(-1) > 200))
+    inner = vivid & ~spread(~surrounded(mask), vivid)
+    # A line between two legs has no pixel with vivid ones all around it.
+    return spread(surrounded(inner), inner)
+
+
+def surrounded(area: np.ndarray) -> np.ndarray:
+    """The pixels whose eight neighbors are also in the area."""
+    wide = np.pad(area, ((0, 0), (1, 1), (1, 1)))
+    rows = wide[:, :-2] & wide[:, 1:-1] & wide[:, 2:]
+    return rows[..., :-2] & rows[..., 1:-1] & rows[..., 2:]
 
 
 def content_box(mask: np.ndarray) -> Box:
@@ -167,7 +214,9 @@ def edge_glyphs(angle: np.ndarray) -> np.ndarray:
     return len(RAMP) + ((angle + 22.5) // 45).astype(int) % 4
 
 
-def render(frames: np.ndarray, mask: np.ndarray, preset: Preset, look: Look) -> Cells:
+def render(
+    frames: np.ndarray, mask: np.ndarray, accents: np.ndarray, preset: Preset, look: Look
+) -> Cells:
     left, top, right, bottom = content_box(mask)
     tall = max((bottom - top) / preset.rows, (right - left) / preset.cols / CHAR_ASPECT)
     wide = tall * CHAR_ASPECT
@@ -192,16 +241,15 @@ def render(frames: np.ndarray, mask: np.ndarray, preset: Preset, look: Look) -> 
     magnitude, angle = sobel(tone * solid + 0.5 * solid)
     levels = 1 + np.rint(tone**look.gamma * (len(RAMP) - 2)).astype(int)
 
-    purple = mask * (np.minimum(rgb[..., 0], rgb[..., 2]) > rgb[..., 1] + 25)
-    share = area(purple)
-    shade = np.stack([area(rgb[..., c] * purple) for c in range(3)], -1)
+    share = area(accents)
+    shade = np.stack([area(rgb[..., c] * accents) for c in range(3)], -1)
     shade /= np.maximum(share, 1e-6)[..., None]
-    eyes = share >= look.eye_share
-    nearest = ((shade[..., None, :] - EYES) ** 2).sum(-1).argmin(-1)
-    colors = np.where(eyes[..., None], EYES[nearest], colors)
-    levels = np.where(eyes, np.maximum(levels, RAMP.index("#")), levels)
+    vivid = share >= look.accent_share
+    nearest = ((shade[..., None, :] - ACCENTS) ** 2).sum(-1).argmin(-1)
+    colors = np.where(vivid[..., None], ACCENTS[nearest], colors)
+    levels = np.where(vivid, np.maximum(levels, RAMP.index("#")), levels)
 
-    edges = (magnitude > look.edge_threshold) & ~eyes
+    edges = (magnitude > look.edge_threshold) & ~vivid
     glyphs = np.where(edges, edge_glyphs(angle), levels)
     empty = solid < look.coverage
     return steady(Cells(np.where(empty, 0, glyphs), np.where(empty[..., None], 0, colors)), look)
@@ -264,7 +312,7 @@ def encode_row(glyphs: np.ndarray, inks: np.ndarray) -> tuple[str, str]:
 
 def to_module(baked: dict[Preset, Cells], fps: int) -> str:
     used = np.concatenate([cells.colors[cells.glyphs > 0] for cells in baked.values()])
-    palette = quantize(used, len(INKS), EYES)
+    palette = quantize(used, len(INKS), ACCENTS)
     table = {INKS[i]: ";".join(map(str, color)) for i, color in enumerate(palette.tolist())}
     parts = [
         '"""Generated by tools/bake_mascot.py. Do not edit."""\n',
@@ -319,7 +367,7 @@ def glyph_atlas(width: int) -> np.ndarray:
 
 def export_gif(cells: Cells, path: Path, width: int = 8) -> None:
     """Draw the characters over the dark background of GitHub, as a seamless loop."""
-    palette = quantize(cells.colors[cells.glyphs > 0], 24, EYES)
+    palette = quantize(cells.colors[cells.glyphs > 0], 24, ACCENTS)
     colors, atlas = palette[nearest_ink(cells.colors, palette)], glyph_atlas(width)
     canvas, images = np.array(CANVAS), []
     for glyphs, inks in zip(cells.glyphs, colors, strict=True):
@@ -328,7 +376,7 @@ def export_gif(cells: Cells, path: Path, width: int = 8) -> None:
         rows, cols, high, wide, _ = tiles.shape
         images.append(np.rint(tiles.transpose(0, 2, 1, 3, 4)).reshape(rows * high, cols * wide, 3))
     drawn = np.concatenate([image[(image != canvas).any(-1)] for image in images[::8]])
-    shades = quantize(drawn, GIF_COLORS, np.array([CANVAS]))
+    shades = quantize(drawn, GIF_COLORS, np.vstack([CANVAS, ACCENTS]))
     # A shade next to the background would show up as a stain on it.
     shades = np.vstack([canvas, shades[abs(shades - canvas).max(-1) > 6]])
     frames = [Image.fromarray(nearest_ink(image, shades).astype(np.uint8), "P") for image in images]
@@ -340,17 +388,21 @@ def export_gif(cells: Cells, path: Path, width: int = 8) -> None:
     )
 
 
-def export_icon(frame: np.ndarray, mask: np.ndarray, look: Look, path: Path) -> None:
+def export_icon(
+    frame: np.ndarray, mask: np.ndarray, accents: np.ndarray, look: Look, path: Path
+) -> None:
     """The whole cat where there is room, and only the face at the sizes of a title bar."""
     lifted = lift_colors(frame[..., :3].astype(float), look.lift, look.saturation)
-    rgba = Image.fromarray(np.dstack([lifted, 255 * mask]).astype(np.uint8))
-    left, top, right, bottom = content_box(mask[None])
-    face = round((bottom - top) * 0.42)
-    head = content_box(mask[None, top : top + face, :])
-    crops = {True: (head[0], top, head[2], top + face), False: (left, top, right, bottom)}
+    _, top, _, bottom = content_box(mask[None])
+    part = np.zeros_like(mask)
+    part[top : top + round((bottom - top) * 0.42)] = True
+    # The tip of the tail can be as high as the ears, but only the head holds the eyes.
+    head = spread((accents if accents[part].any() else mask)[None], (mask & part)[None])[0]
     images = []
     for size in ICON_SIZES:
-        x0, y0, x1, y1 = crops[size < 48]
+        shown = head if size < 48 else mask
+        rgba = Image.fromarray(np.dstack([lifted, 255 * shown]).astype(np.uint8))
+        x0, y0, x1, y1 = content_box(shown[None])
         side = max(x1 - x0, y1 - y0)
         square = Image.new("RGBA", (side, side))
         square.paste(rgba.crop((x0, y0, x1, y1)), ((side - x1 + x0) // 2, (side - y1 + y0) // 2))
@@ -383,15 +435,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     look = Look(args.black_threshold, args.edge_threshold, args.lift, args.saturation)
 
-    source = load_frames(args.source)
+    source = native(load_frames(args.source))
     mask = body_mask(source, look.black_threshold)
+    accents = accent_mask(source, mask)
 
     def baked(preset: Preset, fps: int) -> Cells:
         count = max(1, round(len(source) / args.source_fps * fps))
         solid = retime(mask.astype(float), count)
         # Blending the colors by their mask keeps the backdrop from darkening a moving outline.
         colors = retime(source[..., :3] * mask[..., None].astype(float), count)
-        return render(colors / np.maximum(solid, 1e-6)[..., None], solid, preset, look)
+        colors /= np.maximum(solid, 1e-6)[..., None]
+        return render(colors, solid, retime(accents.astype(float), count), preset, look)
 
     module = to_module({preset: baked(preset, args.fps) for preset in PRESETS}, args.fps)
     args.output.write_text(module, encoding="utf-8", newline="\n")
@@ -400,7 +454,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         export_gif(baked(POSTER, GIF_FPS), args.export_gif)
         sys.stderr.write(f"wrote {args.export_gif}\n")
     if args.export_ico:
-        export_icon(source[0], mask[0], look, args.export_ico)
+        export_icon(source[0], mask[0], accents[0], look, args.export_ico)
         sys.stderr.write(f"wrote {args.export_ico}\n")
     return 0
 

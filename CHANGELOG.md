@@ -36,8 +36,8 @@ project uses [Semantic Versioning](https://semver.org/).
 - Uninstalling goes on to the end when a folder of the Start menu or the Desktop is missing, and never
   says that nothing was changed after removing something. Doing it again is harmless.
 - While the Guard is on, Kuro has company: a fox, drawn with half blocks in 24-bit color.
-- Kuro is drawn in ASCII at 24 frames per second, with directional outlines and 24-bit color over a
-  transparent background. Without color, the characters are the same.
+- Kuro has a new look. He is drawn in ASCII at 24 frames per second, with directional outlines and
+  24-bit color over a transparent background. Without color, the characters are the same.
 - While the console or an animation is on screen, the Windows console uses UTF-8. The previous code
   pages and window title come back at the end.
 

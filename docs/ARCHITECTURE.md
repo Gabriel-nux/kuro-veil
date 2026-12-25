@@ -201,16 +201,17 @@ redraws only the rows that changed, sends nothing when none did, and restores th
 `tools/bake_mascot.py` runs offline, at development time, and needs Pillow and numpy. Every step works
 on whole arrays:
 
-1. Flood-fill the dark backdrop (`--black-threshold`) from the border. Black fur inside the body is
-   not connected to it, so it stays.
+1. Undo an exact enlargement of the pixel art, and flood-fill the dark backdrop (`--black-threshold`)
+   from the border. Black fur inside the body is not connected to it, so it stays.
 2. Blend neighboring frames to reach 24 per second without changing the speed.
 3. Average the area under each cell. A cell is twice as tall as it is wide, and the cat keeps its
    proportions inside the canvas of the preset. A cubic mean of the brightness keeps the thin rim.
 4. Map the Rec. 601 luma to a ramp of 70 characters, from `.` to `$`.
 5. Run a 3x3 Sobel filter. Above `--edge-threshold`, the cell gets the stroke that follows the edge:
    `-`, `|`, `/`, or `\`.
-6. Raise the dark colors (`--lift`, `--saturation`) without changing their hue, and snap the eyes to
-   the brand purples.
+6. Raise the dark colors (`--lift`, `--saturation`) without changing their hue. Vivid areas inside the
+   body (eyes, ears, and gem) snap to a few exact purples. Purple that reaches the outline is rim
+   light, and keeps its strokes.
 7. Hold a cell until it changes enough to matter. Otherwise the shading would shimmer.
 8. Reduce the colors to a palette of 52, and store each unique row once, as text plus runs such as
    `12a3b`. The player paints a row the first time it is shown.
