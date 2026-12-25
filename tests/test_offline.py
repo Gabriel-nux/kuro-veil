@@ -13,11 +13,11 @@ MODULES = {
 
 # An allowlist, so a new networking module fails here even if nobody thought of naming it.
 ALLOWED_IMPORTS = {
-    "__future__", "argparse", "atexit", "bisect", "codecs", "collections", "contextlib", "copy",
-    "ctypes", "dataclasses", "datetime", "io", "ipaddress", "itertools", "json", "math", "msvcrt",
-    "os", "pathlib", "re", "secrets", "select", "shutil", "signal", "sre_constants", "sre_parse",
-    "stat", "subprocess", "sys", "termios", "threading", "time", "tty", "typing", "unicodedata",
-    "yaml",
+    "__future__", "argparse", "atexit", "base64", "bisect", "codecs", "collections", "contextlib",
+    "copy", "ctypes", "dataclasses", "datetime", "functools", "io", "ipaddress", "itertools",
+    "json", "math", "msvcrt", "os", "pathlib", "re", "secrets", "select", "shutil", "signal",
+    "sre_constants", "sre_parse", "stat", "subprocess", "sys", "termios", "threading", "time",
+    "tty", "typing", "unicodedata", "yaml", "zlib",
 }  # fmt: skip
 FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__"}
 

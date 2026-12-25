@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import base64
 import os
-import re
 import shutil
 import signal
 import sys
 import time
+import zlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from functools import cached_property
 from typing import Any, TextIO
 
 from . import mascot_frames as art
@@ -19,45 +21,104 @@ SYNC_ON, SYNC_OFF = "\x1b[?2026h", "\x1b[?2026l"
 RESET = theme.RESET
 GAP = "   "
 
-_RUN = re.compile(r"([0-9]+)([A-Za-z])")
+CLEAR = "."
+HALVES = "▀▄█"
+SCREEN = HALVES + "╭●▸"
+_ASCII = str.maketrans(HALVES, "'.:")
+
+Pair = tuple[str, str]
+Art = tuple[Sequence[Pair], Sequence[Sequence[int]]]
 
 
 class Preset:
-    """An animation at one size. Rows are stored as text plus color runs, and painted on demand."""
+    """Pixel art at one size. A line is two rows of pixels, one ink letter for each."""
 
     def __init__(
         self,
         cols: int,
         rows: int,
-        lines: tuple[tuple[str, str], ...],
-        frames: tuple[tuple[int, ...], ...],
-        inks: Mapping[str, str] = art.INKS,
+        count: int,
+        inks: Mapping[str, str],
+        lit: str,
+        load: Callable[[], Art],
     ) -> None:
-        self.cols, self.rows, self.lines, self.frames = cols, rows, lines, frames
-        self._inks = inks
+        self.cols, self.rows, self.count = cols, rows, count
+        self._inks, self._lit, self._load = inks, frozenset(lit), load
         self._painted: dict[int, str] = {}
+        self._plain: dict[int, str] = {}
 
-    def frame(self, tick: int, color: bool) -> list[str]:
-        rows = self.frames[tick % len(self.frames)]
-        return [self._paint(row) if color else self.lines[row][0] for row in rows]
+    @cached_property
+    def _art(self) -> Art:
+        return self._load()
+
+    @property
+    def lines(self) -> Sequence[Pair]:
+        return self._art[0]
+
+    @property
+    def frames(self) -> Sequence[Sequence[int]]:
+        return self._art[1]
+
+    def frame(self, tick: int, color: bool, blocks: bool = True) -> list[str]:
+        draw = self._paint if color and blocks else self._outline
+        rows = [draw(row) for row in self.frames[tick % self.count]]
+        return rows if blocks else [row.translate(_ASCII) for row in rows]
+
+    def _outline(self, row: int) -> str:
+        """Without color the dark fur is left out, and the bright inks draw the shapes."""
+        if row not in self._plain:
+            pairs = zip(*self.lines[row], strict=True)
+            text = "".join(" ▄▀█"[2 * (a in self._lit) + (b in self._lit)] for a, b in pairs)
+            self._plain[row] = text.rstrip()
+        return self._plain[row]
 
     def _paint(self, row: int) -> str:
         if row not in self._painted:
-            text, runs = self.lines[row]
-            out, start = [], 0
-            for count, ink in _RUN.findall(runs):
-                end = start + int(count)
-                out.append(f"\x1b[38;2;{self._inks[ink]}m{text[start:end]}")
-                start = end
+            out, front, back = [], CLEAR, CLEAR
+            for upper, lower in zip(*self.lines[row], strict=True):
+                ink, below = (upper, lower) if upper != CLEAR else (lower, CLEAR)
+                style = []
+                if ink not in (CLEAR, front):
+                    style.append(f"38;2;{self._inks[ink]}")
+                    front = ink
+                if below != back:
+                    style.append("49" if below == CLEAR else f"48;2;{self._inks[below]}")
+                    back = below
+                if style:
+                    out.append(f"\x1b[{';'.join(style)}m")
+                out.append(" " if ink == CLEAR else "▄" if upper == CLEAR else "▀")
             self._painted[row] = "".join(out) + (RESET if out else "")
         return self._painted[row]
 
 
-COMPACT = Preset(*art.COMPACT)
-HEADER = Preset(*art.HEADER)
-STAGE = Preset(*art.STAGE)
-SHOWCASE = Preset(*art.SHOWCASE)
-PRESETS = (SHOWCASE, STAGE, HEADER, COMPACT)
+def unpack(cols: int, count: int, packed: str) -> Art:
+    """Undo pack() of tools/bake_mascot.py. Rows that repeat between frames are kept once."""
+    data = zlib.decompress(base64.b85decode(packed))
+    size, shown = len(data) // count, 0
+    index: dict[Pair, int] = {}
+    frames = []
+    for start in range(0, len(data), size):
+        shown ^= int.from_bytes(data[start : start + size], "big")
+        inks = shown.to_bytes(size, "big").decode("ascii")
+        rows = []
+        for at in range(0, size, 2 * cols):
+            upper, lower = inks[at : at + cols], inks[at + cols : at + 2 * cols]
+            end = max(len(upper.rstrip(CLEAR)), len(lower.rstrip(CLEAR)))
+            rows.append(index.setdefault((upper[:end], lower[:end]), len(index)))
+        frames.append(tuple(rows))
+    return tuple(index), tuple(frames)
+
+
+def _kuro(cols: int, rows: int, count: int, packed: str) -> Preset:
+    return Preset(cols, rows, count, art.INKS, art.LIT, lambda: unpack(cols, count, packed))
+
+
+TINY = _kuro(*art.TINY)
+COMPACT = _kuro(*art.COMPACT)
+HEADER = _kuro(*art.HEADER)
+STAGE = _kuro(*art.STAGE)
+SHOWCASE = _kuro(*art.SHOWCASE)
+PRESETS = (SHOWCASE, STAGE, HEADER, COMPACT, TINY)
 
 
 def is_interactive(stream: TextIO) -> bool:
@@ -81,9 +142,9 @@ def supports_color(stream: TextIO, environ: Mapping[str, str] = os.environ) -> b
     return not environ.get("NO_COLOR") and supports_escapes(stream, environ)
 
 
-def supports_blocks(stream: TextIO) -> bool:
+def supports_blocks(stream: TextIO, characters: str = HALVES) -> bool:
     try:
-        "▀▄█╭●▸".encode(getattr(stream, "encoding", None) or "utf-8")
+        characters.encode(getattr(stream, "encoding", None) or "utf-8")
     except (LookupError, UnicodeEncodeError):
         return False
     return True
@@ -110,12 +171,14 @@ def utf8_terminal(stream: TextIO, title: str | None = None) -> Iterator[None]:
                     change(encoding=encoding, errors=errors)
 
 
-def compose(preset: Preset, tick: int, caption: Sequence[str], color: bool) -> list[str]:
+def compose(
+    preset: Preset, tick: int, caption: Sequence[str], color: bool, blocks: bool = True
+) -> list[str]:
     """Lay the caption out beside a frame, vertically centered."""
     painter = theme.Theme(color)
     top = max(0, (preset.rows - len(caption)) // 2)
     composed = []
-    for row, line in enumerate(preset.frame(tick, color)):
+    for row, line in enumerate(preset.frame(tick, color, blocks)):
         text = caption[row - top] if top <= row < top + len(caption) else ""
         composed.append(
             theme.fit(line, preset.cols) + GAP + painter.wave(text, tick) if text else line
@@ -136,7 +199,7 @@ def _fitting(presets: Sequence[Preset], caption: Sequence[str]) -> Preset | None
 def show(stream: TextIO, caption: Sequence[str] = (), color: bool = True) -> None:
     lines: Sequence[str] = caption
     if _fitting((COMPACT,), caption):
-        lines = compose(COMPACT, 0, caption, color)
+        lines = compose(COMPACT, 0, caption, color, supports_blocks(stream))
     stream.write("".join(f"{line}\n" for line in lines))
     stream.flush()
 
@@ -188,11 +251,11 @@ def play(
         return
     # With nothing beside him, Kuro stays in the middle of the window.
     spare = 0 if caption else (shutil.get_terminal_size().columns - preset.cols) // 2
-    margin = " " * spare
+    margin, blocks = " " * spare, supports_blocks(stream)
     total = None if seconds is None else max(1, round(seconds * fps))
 
     def draw(tick: int) -> list[str]:
-        lines = compose(preset, tick, caption, color)
+        lines = compose(preset, tick, caption, color, blocks)
         return [margin + line if line else line for line in lines]
 
     with guarded(stream):

@@ -26,7 +26,7 @@ returns.
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Gabriel-nux/kuro-veil/main/docs/assets/kuro-veil-ascii.gif" width="440" alt="Kuro, a black cat with purple eyes, drawn with colored ASCII characters">
+  <img src="https://raw.githubusercontent.com/Gabriel-nux/kuro-veil/main/docs/assets/kuro-veil-mascot.gif" width="440" alt="Kuro, a black cat with purple eyes and ears, as pixel art made of half blocks">
 </p>
 
 ## Before and after

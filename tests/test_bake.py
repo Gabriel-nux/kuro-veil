@@ -6,12 +6,12 @@ import pytest
 from conftest import ROOT
 from PIL import Image, ImageDraw
 
-from kuro_veil import mascot, theme
+from kuro_veil import mascot
 
 PURPLE = (0xA8, 0x55, 0xF7)
 FUR = (13, 13, 27)
 RIM = (197, 201, 241)
-TINY = bake.Preset("TINY", 24, 12)
+TINY = bake.Preset("TINY", 24, 12)  # 24 x 24 pixels
 
 
 def scene(offset=0, size=96):
@@ -28,15 +28,10 @@ def frames(*images):
     return np.stack([np.asarray(image.convert("RGBA")) for image in images])
 
 
-def baked(image, preset=TINY):
-    source, look = frames(image), bake.Look()
+def baked(*images, preset=TINY, **look):
+    source, look = frames(*images), bake.Look(**look)
     mask = bake.body_mask(source, look.black_threshold)
-    accents = bake.accent_mask(source, mask).astype(float)
-    return bake.render(source[..., :3].astype(float), mask.astype(float), accents, preset, look)
-
-
-def text(cells):
-    return ["".join(row) for row in bake.GLYPHS[cells.glyphs[0]]]
+    return bake.render(source, mask, bake.accent_mask(source, mask), preset, look)
 
 
 def test_only_the_backdrop_connected_to_the_border_is_cleared():
@@ -84,7 +79,7 @@ def test_a_tail_as_high_as_the_head_stays_out_of_the_small_icons(tmp_path):
     source = frames(image)
     mask = bake.body_mask(source, 6)
     accents = bake.accent_mask(source, mask)
-    bake.export_icon(source[0], mask[0], accents[0], bake.Look(), tmp_path / "cat.ico")
+    bake.export_icon(source[0], mask[0], accents[0], tmp_path / "cat.ico")
     with Image.open(tmp_path / "cat.ico") as icon:
         gaps = {}
         for size in (32, 48):
@@ -99,34 +94,13 @@ def test_luma_follows_rec_601():
     assert bake.luma(primaries).tolist() == pytest.approx([0.299, 0.587, 0.114, 1.0, 0.0])
 
 
-def test_brighter_cells_take_denser_glyphs():
-    levels = []
+def test_brighter_areas_give_brighter_pixels():
+    tones = []
     for gray in (20, 60, 120, 200, 255):
-        cells = baked(Image.new("RGB", (96, 96), (gray, gray, gray)))
-        levels.append(int(cells.glyphs[0, 6, 12]))
-    assert levels == sorted(set(levels))
-    assert bake.RAMP[levels[-1]] == "$"
-    assert len(bake.RAMP) == len(set(bake.RAMP))
-
-
-@pytest.mark.parametrize(
-    ("across", "down", "stroke"),
-    # Twice as many columns as rows is 45 degrees, because a cell is twice as tall as it is wide.
-    [(1, 0, "|"), (0, 1, "-"), (1, 2, "/"), (1, -2, "\\"), (-1, 2, "\\"), (-1, -2, "/")],
-)
-def test_sobel_strokes_run_along_the_edge(across, down, stroke):
-    y, x = np.mgrid[0:7, 0:7]
-    magnitude, angle = bake.sobel(across * x + down * y.astype(float))
-    assert magnitude[3, 3] > 0
-    assert 0 <= angle[3, 3] < 180
-    assert bake.GLYPHS[bake.edge_glyphs(angle)[3, 3]] == stroke
-
-
-def test_flat_areas_have_no_edges_and_outlines_do():
-    drawn = text(baked(scene()))
-    assert any("|" in line for line in drawn) and any("--" in line for line in drawn)
-    magnitude, _ = bake.sobel(np.full((5, 5), 0.5))
-    assert magnitude[2, 2] == 0
+        art = baked(Image.new("RGB", (96, 96), (gray, gray, gray)))
+        tones.append(float(bake.luma(art.colors[0, 12, 12])))
+    assert tones == sorted(set(tones))
+    assert tones[0] > 0.1 and tones[-1] > 0.95
 
 
 def test_dark_colors_are_lifted_without_overflow_or_a_new_hue():
@@ -139,13 +113,26 @@ def test_dark_colors_are_lifted_without_overflow_or_a_new_hue():
     assert bake.lift_colors(source, 1.4, 1.0)[0].max() > bake.lift_colors(source, 1.1, 1.0)[0].max()
 
 
-def test_background_is_blank_and_uncolored_and_eyes_keep_the_brand_purple():
-    cells = baked(scene())
-    blank = cells.glyphs == 0
-    assert blank[0, 6, 0] and blank[0, 6, -1]
-    assert not cells.colors[blank].any()
-    assert (cells.colors == PURPLE).all(-1).any()
-    assert not blank[0, 6:9, 10:13].any()  # the black patch belongs to the body
+def test_background_is_clear_and_eyes_keep_the_brand_purple():
+    art = baked(scene(), preset=bake.Preset("LARGE", 48, 24), saturation=1.0)
+    assert not art.colors[~art.solid].any()
+    assert not art.solid[0, :, 0].any() and not art.solid[0, :, -1].any()
+    assert art.solid[0, 24:32, 18:28].all()  # the black patch belongs to the body
+    near = abs(art.colors[art.solid] - PURPLE).max(-1) <= 2
+    assert near.sum() >= 16
+
+
+def test_the_edge_of_a_bright_line_is_not_tinted():
+    # On each channel apart, Lanczos rings by a different amount and leaves another hue there.
+    art = baked(scene())
+    red, green, blue = np.moveaxis(art.colors[art.solid], -1, 0)
+    assert (green <= np.maximum(red, blue)).all()
+
+
+def test_the_crop_is_tight():
+    art = baked(scene(), preset=bake.Preset("SNUG", 24, 20))
+    assert art.solid[0, 0].any() and art.solid[0, -1].any()
+    assert art.solid[0, :, 0].any() and art.solid[0, :, -1].any()
 
 
 def test_cells_are_area_averages():
@@ -160,61 +147,52 @@ def test_cells_are_area_averages():
 def test_proportions_are_kept_inside_the_canvas():
     square = Image.new("RGB", (96, 96))
     ImageDraw.Draw(square).rectangle((20, 20, 59, 59), fill=RIM)
-    rows = [line for line in text(baked(square, bake.Preset("WIDE", 60, 10))) if line.strip()]
-    assert (len(rows), len(rows[5].strip())) == (10, 20)
-
-
-def test_retiming_blends_and_closes_the_loop():
-    ramp = np.array([0.0, 30.0, 60.0])[:, None]
-    assert bake.retime(ramp, 6).ravel().tolist() == [0, 15, 30, 45, 60, 30]
+    [solid] = baked(square, preset=bake.Preset("WIDE", 60, 10)).solid
+    assert solid.sum() == 20 * 20 and solid[:, 20:40].all()
 
 
 def test_small_changes_are_held_and_large_ones_are_not():
-    glyphs = np.array([10, 12, 30, 31]).reshape(4, 1, 1)
     colors = np.array([(90, 90, 90), (95, 90, 90), (200, 90, 90), (201, 90, 90)], float)
-    held = bake.steady(bake.Cells(glyphs, colors.reshape(4, 1, 1, 3)), bake.Look())
-    assert held.glyphs.ravel().tolist() == [10, 10, 30, 30]
-    assert held.colors[:, 0, 0, 0].tolist() == [90, 90, 200, 200]
+    art = bake.Art(np.ones((4, 1, 1), bool), colors.reshape(4, 1, 1, 3))
+    assert bake.steady(art, 14).colors[:, 0, 0, 0].tolist() == [90, 90, 200, 200]
 
 
-def test_held_cells_close_the_loop():
-    look = bake.Look()
-    glyphs = np.random.default_rng(3).integers(1, 14, (12, 4, 40))
-    glyphs[:6, 0, 0] = 5, 1, 7, 9, 5, 4
-    held = bake.steady(bake.Cells(glyphs, np.full((12, 4, 40, 3), 90.0)), look).glyphs
+def test_held_pixels_close_the_loop():
+    fresh = np.random.default_rng(3).integers(60, 90, (12, 4, 40, 3))
+    held = bake.steady(bake.Art(np.ones((12, 4, 40), bool), fresh), 14).colors
     for index in range(12):
-        near = abs(glyphs[index] - held[index - 1]) < look.hold_levels
-        assert (held[index] == np.where(near, held[index - 1], glyphs[index])).all()
+        near = (abs(fresh[index] - held[index - 1]).max(-1) < 14)[..., None]
+        assert (held[index] == np.where(near, held[index - 1], fresh[index])).all()
 
 
-def test_rows_are_stored_as_runs():
-    glyphs = np.array([0, 5, 5, 0, 7, 0, 0])
-    inks = np.array([9, 1, 1, 9, 2, 9, 9])
-    row, runs = bake.encode_row(glyphs, inks)
-    assert row == " " + bake.RAMP[5] * 2 + " " + bake.RAMP[7]
-    assert runs == "4b1c"
-    assert bake.encode_row(np.zeros(4, int), inks[:4]) == ("", "")
+def test_packed_frames_come_back_and_repeated_rows_are_kept_once():
+    still = ["ab..", "a...", "....", "...."]
+    moved = ["ab..", "a...", ".c..", "...."]
+    inks = np.array([[list(row.encode()) for row in frame] for frame in (still, moved, still)])
+    lines, order = mascot.unpack(4, 3, bake.pack(inks.astype(np.uint8)))
+    assert lines == (("ab", "a."), ("", ""), (".c", ".."))
+    assert order == ((0, 1), (0, 2), (0, 1))
 
 
 def test_gif_becomes_an_importable_module_a_gif_and_an_icon(tmp_path):
     source, output = tmp_path / "pet.gif", tmp_path / "frames.py"
-    movie, icon = tmp_path / "ascii.gif", tmp_path / "pet.ico"
+    movie, icon = tmp_path / "pixels.gif", tmp_path / "pet.ico"
     images = [scene(offset) for offset in (0, 8, 16, 8)]
     images[0].save(source, save_all=True, append_images=images[1:], duration=50, loop=0)
-    options = ["--fps", "20", "--source-fps", "20", "--export-gif", str(movie)]
-    assert bake.main([str(source), "-o", str(output), *options, "--export-ico", str(icon)]) == 0
+    options = ["-o", str(output), "--export-gif", str(movie), "--export-ico", str(icon)]
+    assert bake.main([str(source), *options]) == 0
     assert b"\r" not in output.read_bytes()
 
     module = runpy.run_path(str(output))
+    assert module["FPS"] == 20
     assert "168;85;247" in module["INKS"].values()
+    assert set(module["LIT"]) < set(module["INKS"]) and bake.CLEAR not in module["INKS"]
     for name, cols, rows in bake.PRESETS:
-        preset = mascot.Preset(*module[name])
-        assert (preset.cols, preset.rows, len(preset.frames)) == (cols, rows, 4)
-        assert preset.frame(1, False) == preset.frame(3, False) != preset.frame(0, False)
-        assert {len(frame) for frame in preset.frames} == {rows}
-        for line, runs in preset.lines:
-            assert len(line) <= cols and set(line) <= set(bake.GLYPHS)
-            assert sum(int(n) for n, _ in mascot._RUN.findall(runs)) == len(line)
+        assert module[name][:3] == (cols, rows, 4)
+        lines, order = mascot.unpack(cols, 4, module[name][3])
+        assert order[1] == order[3] != order[0]
+        assert {len(frame) for frame in order} == {rows}
+        assert all(len(upper) == len(lower) <= cols for upper, lower in lines)
     with Image.open(movie) as image:
         assert (image.n_frames, image.info["loop"], image.info["duration"]) == (4, 0, 50)
         assert image.convert("RGB").getpixel((0, 0)) == bake.CANVAS
@@ -223,12 +201,20 @@ def test_gif_becomes_an_importable_module_a_gif_and_an_icon(tmp_path):
 
 
 def test_published_gif_and_icon_are_as_promised():
-    path = ROOT / "docs/assets/kuro-veil-ascii.gif"
-    assert path.stat().st_size < 2_000_000
+    path = ROOT / "docs/assets/kuro-veil-mascot.gif"
+    assert path.stat().st_size < 500_000
     with Image.open(path) as image:
-        assert image.n_frames > 1 and image.info["loop"] == 0
-        assert 18 <= 1000 / image.info["duration"] <= 24
+        assert image.n_frames > 40 and image.info["loop"] == 0
         assert image.convert("RGB").getpixel((0, 0)) == bake.CANVAS
+        # The picture of the README is the cat of the terminal, pixel by pixel.
+        shown = np.asarray(image.convert("RGB"))[4::8, 4::8]
+        assert shown.shape == (2 * mascot.SHOWCASE.rows + 2, mascot.SHOWCASE.cols + 2, 3)
+    inks = {ink: tuple(map(int, rgb.split(";"))) for ink, rgb in mascot.art.INKS.items()}
+    for y, row in enumerate(mascot.SHOWCASE.frames[0]):
+        for half, inked in enumerate(mascot.SHOWCASE.lines[row]):
+            for x, ink in enumerate(inked):
+                wanted = inks.get(ink, bake.CANVAS)
+                assert tuple(shown[1 + 2 * y + half, 1 + x]) == wanted
     with Image.open(ROOT / "installer/assets/kuro_veil.ico") as image:
         assert image.info["sizes"] == {(size, size) for size in bake.ICON_SIZES}
         for size in image.info["sizes"]:
@@ -242,20 +228,16 @@ def test_sprite_sheet_is_split_into_frames(tmp_path):
     sheet.paste(scene(0), (0, 0))
     sheet.paste(scene(6), (96, 0))
     sheet.save(tmp_path / "sheet.png")
-    assert bake.load_frames(tmp_path / "sheet.png").shape == (2, 96, 96, 4)
+    sheet, duration = bake.load_frames(tmp_path / "sheet.png")
+    assert (sheet.shape, duration) == ((2, 96, 96, 4), bake.DEFAULT_MS)
 
 
 def test_partial_gif_frames_are_composed(tmp_path):
     images = [scene(0), scene(0)]
     ImageDraw.Draw(images[1]).point((40, 40), fill=RIM)
     images[0].save(tmp_path / "p.gif", save_all=True, append_images=images[1:], disposal=1)
-    second = bake.load_frames(tmp_path / "p.gif")[1]
+    second = bake.load_frames(tmp_path / "p.gif")[0][1]
     assert (second[..., :3] == np.asarray(images[1])).all()
-
-
-def test_zero_fps_is_refused():
-    with pytest.raises(SystemExit):
-        bake.main(["pet.gif", "--fps", "0"])
 
 
 def test_bad_sources_are_refused(tmp_path):
@@ -264,10 +246,3 @@ def test_bad_sources_are_refused(tmp_path):
         bake.load_frames(tmp_path / "odd.png")
     with pytest.raises(ValueError, match="empty"):
         bake.content_box(np.zeros((1, 4, 4), bool))
-
-
-def test_color_adds_nothing_but_escapes_to_the_plain_art():
-    for preset in mascot.PRESETS:
-        for tick in range(0, len(preset.frames), 9):
-            painted = [theme.strip_ansi(line) for line in preset.frame(tick, color=True)]
-            assert painted == preset.frame(tick, color=False)

@@ -3,6 +3,9 @@ import io
 import os
 import re
 import signal
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -60,24 +63,55 @@ def terminal_size(monkeypatch):
 @pytest.mark.parametrize(
     ("preset", "cols", "rows"),
     [
-        (mascot.COMPACT, range(20, 28), range(10, 13)),
-        (mascot.HEADER, range(34, 39), range(14, 17)),
-        (mascot.STAGE, range(44, 60), range(20, 24)),
-        (mascot.SHOWCASE, range(84, 101), range(34, 41)),
+        (mascot.TINY, 20, 12),
+        (mascot.COMPACT, 23, 14),
+        (mascot.HEADER, 30, 18),
+        (mascot.STAGE, 46, 28),
+        (mascot.SHOWCASE, 53, 32),
     ],
 )
 def test_frames_are_consistent(preset, cols, rows):
-    assert preset.cols in cols and preset.rows in rows
-    assert len(preset.frames) > 1
-    assert {len(frame) for frame in preset.frames} == {preset.rows}
-    for index, (line, runs) in enumerate(preset.lines):
-        assert len(line) <= preset.cols
-        assert line.isascii() and "\x1b" not in line and line == line.rstrip()
-        assert sum(int(count) for count, _ in mascot._RUN.findall(runs)) == len(line)
+    assert (preset.cols, preset.rows) == (cols, rows)
+    assert len(preset.frames) == preset.count == 80
+    assert {len(frame) for frame in preset.frames} == {rows}
+    assert max(map(max, preset.frames)) == len(preset.lines) - 1
+    known = {mascot.CLEAR, *mascot.art.INKS}
+    for index, (upper, lower) in enumerate(preset.lines):
+        assert len(upper) == len(lower) <= cols
+        assert set(upper + lower) <= known
+        assert (upper + lower)[-1:] != mascot.CLEAR or upper[-1] != mascot.CLEAR
         painted = preset._paint(index)
-        assert ANSI.sub("", painted) == line
-        assert not line or painted.endswith("\x1b[0m")
-    assert "38;2;168;85;247" in "".join(preset.frame(0, color=True))
+        text = ANSI.sub("", painted)
+        assert len(text) == len(upper) and set(text) <= {" ", "\u2580", "\u2584"}
+        assert not text or painted.endswith("\x1b[0m")
+    # He is cropped tight: some frame reaches every side.
+    assert max(len(upper) for upper, _ in preset.lines) == cols
+    assert any(a[:1] + b[:1] != ".." for a, b in preset.lines if a)
+    assert any(preset.lines[frame[0]][0] for frame in preset.frames)
+
+
+def test_the_eyes_ears_and_gem_keep_their_purple():
+    def share(preset, test):
+        inks = [tuple(map(int, value.split(";"))) for value in mascot.art.INKS.values()]
+        chosen = {ink for ink, rgb in zip(mascot.art.INKS, inks, strict=True) if test(*rgb)}
+        rows = [preset.lines[row] for row in preset.frames[0]]
+        return sum(ink in chosen for pair in rows for row in pair for ink in row)
+
+    for preset in (mascot.HEADER, mascot.STAGE, mascot.SHOWCASE):
+        assert share(preset, lambda r, g, b: r > 190 and g < 80 and b > 200) >= 6  # ears
+        assert share(preset, lambda r, g, b: min(r, g, b) > 200) >= 2  # the light in the eyes
+        assert share(preset, lambda r, g, b: b > r >= g and b < 110) > preset.cols * 4  # dark fur
+
+
+def test_the_frames_are_small_and_only_read_when_they_are_shown():
+    path = Path(mascot.art.__file__)
+    assert path.stat().st_size < 80_000
+    done = subprocess.run(
+        [sys.executable, "-c", "from kuro_veil import mascot, duo; "
+         "print([p for p in (*mascot.PRESETS, *duo.PRESETS) if '_art' in vars(p)])"],
+        capture_output=True, check=True,
+    )  # fmt: skip
+    assert done.stdout.strip() == b"[]"
 
 
 def test_identical_frames_send_nothing():
@@ -132,7 +166,7 @@ def test_a_lone_mascot_is_centered():
     out = Terminal()
     mascot.play(out, seconds=1, fps=1, color=False, presets=[mascot.HEADER])
     first = out.getvalue().split(mascot.HIDE_CURSOR)[1].split("\n")[1]
-    assert first == " " * 33 + mascot.HEADER.frame(0, False)[1]
+    assert first == " " * 35 + mascot.HEADER.frame(0, False)[1]
 
 
 def test_animation_redraws_to_the_expected_frame():
@@ -186,8 +220,8 @@ def test_small_terminal_gets_the_caption_only(monkeypatch):
 
 
 def test_the_largest_cat_that_fits_is_shown(monkeypatch):
-    sizes = {42: mascot.SHOWCASE, 41: mascot.STAGE, 24: mascot.HEADER, 17: mascot.COMPACT}
-    for lines, preset in sizes.items():
+    sizes = {34: mascot.SHOWCASE, 33: mascot.STAGE, 29: mascot.HEADER, 19: mascot.COMPACT}
+    for lines, preset in {**sizes, 15: mascot.TINY}.items():
         monkeypatch.setenv("LINES", str(lines))
         out = Terminal()
         mascot.play(out, seconds=1, fps=1, presets=mascot.PRESETS)
@@ -198,11 +232,32 @@ def test_the_largest_cat_that_fits_is_shown(monkeypatch):
     assert out.getvalue() == ""
 
 
-@pytest.mark.parametrize("encoding", ["cp850", "cp1252", "ascii"])
-def test_every_code_page_can_show_the_cat(encoding):
-    out = Terminal()
-    mascot.play(out, ["masked: 1 CPF"], seconds=1, sleep=lambda _: None)
-    assert out.getvalue().encode(encoding)
+@pytest.mark.parametrize("color", [True, False])
+@pytest.mark.parametrize("encoding", ["cp850", "cp437", "cp1252", "ascii", "utf-8"])
+def test_every_code_page_can_show_the_cat(encoding, color):
+    class Page(Terminal):
+        @property
+        def encoding(self):
+            return encoding
+
+    for show in (
+        lambda out: mascot.play(out, ["masked: 1 CPF"], color, seconds=1, sleep=lambda _: None),
+        lambda out: mascot.show(out, ["masked: 1 CPF"], color),
+    ):
+        out = Page()
+        show(out)
+        text = out.getvalue()
+        assert text.encode(encoding).decode(encoding) == text
+        blocks = encoding not in ("cp1252", "ascii")
+        assert ("\u2580" in text) == blocks == (not text.isascii())
+        # Without half blocks there are no pixels to color, only the caption is.
+        assert ("48;2" in text) == (blocks and color)
+
+
+def test_the_ascii_fallback_draws_the_same_outline():
+    blocks, plain = (mascot.HEADER.frame(0, False, blocks) for blocks in (True, False))
+    assert [row.translate(str.maketrans("\u2580\u2584\u2588", "'.:")) for row in blocks] == plain
+    assert sum(map(bool, plain)) == mascot.HEADER.rows
 
 
 def test_legacy_stream_becomes_utf_8_and_is_put_back(monkeypatch):

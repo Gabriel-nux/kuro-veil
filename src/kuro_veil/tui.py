@@ -26,11 +26,11 @@ ENTER = "\x1b[?1049h" + mascot.HIDE_CURSOR + "\x1b[?7l"
 LEAVE = mascot.SYNC_OFF + theme.RESET + "\x1b[?7h" + mascot.SHOW_CURSOR + "\x1b[?1049l"
 TITLE = "kuro-veil \u2014 Offline Sanitizer"
 
-TICK = 0.075
+TICK = 0.06
 POLL = 0.015
 SWEEP = 0.25
-FULL_COLS, FULL_LINES = 84, 24
-WIDE_COLS, WIDE_LINES = 96, 28
+FULL_COLS, FULL_LINES = 80, 24
+HOME_CATS = (mascot.HEADER, mascot.COMPACT, mascot.TINY)
 GUARD_EVERY = 1.0
 VAULT = "session"
 MAX_COLS = 120
@@ -75,23 +75,23 @@ MODULES = (
     Module(
         "CLIPBOARD VEIL",
         (
-            "Mask the text you just copied and put the clean",
-            "version back, ready to paste into a prompt.",
+            "Mask the text you just copied. The clean copy",
+            "takes its place, ready to paste in a prompt.",
         ),
         "kuro-veil --clip",
     ),
     Module(
         "LIVE SANITIZER",
         (
-            "Paste a log, a query, or any text right here and",
-            "see it masked. Nothing is written to disk.",
+            "Paste a log, a query, or any text right here",
+            "and see it masked. Nothing goes to disk.",
         ),
         "kuro-veil - < input.log",
     ),
     Module(
         "FILE / DIR SWEEP",
         (
-            "Write a clean copy of a file or a whole directory.",
+            "Write a clean copy of a file or a directory.",
             "A map lets you restore the originals later.",
         ),
         "kuro-veil in.log -o out.log --map m.map.json",
@@ -99,24 +99,24 @@ MODULES = (
     Module(
         "UNVEIL / RESTORE",
         (
-            "Put the original values back into an answer, using",
-            "the map saved when the text was masked.",
+            "Put the original values back in an answer,",
+            "using the map saved when it was masked.",
         ),
         "kuro-veil restore --map m.map.json --clip",
     ),
     Module(
         "AUDIT SCAN",
         (
-            "Look for secrets in a file or directory without",
-            "changing it. Shows types and counts, no values.",
+            "Look for secrets without changing anything.",
+            "Shows files, types, and counts, no values.",
         ),
         "kuro-veil --check --in-dir src",
     ),
     Module(
         "MASCOT & DETECTORS",
         (
-            "Watch Kuro up close, or press Tab to list every",
-            "detector and how each match is confirmed.",
+            "Watch Kuro up close, or press Tab to list all",
+            "detectors and how each match is confirmed.",
         ),
         "kuro-veil mascot",
     ),
@@ -377,9 +377,9 @@ class Console:
 
     def _full(self) -> list[str]:
         cols, tick, paint = self.cols, self.tick, self.theme.paint
-        size = self.size()
-        wide = size.columns >= WIDE_COLS and size.lines >= WIDE_LINES
-        preset = mascot.HEADER if wide else mascot.COMPACT
+        room = self.rows - len(MODULES) - 5
+        beside = cols - len(WORDMARK[0]) - 5
+        preset = mascot.largest(HOME_CATS, beside, room) or mascot.TINY
         cat = preset.frame(int(tick * TICK * mascot.art.FPS), self.theme.color)
         tagline = paint(f"v{__version__}", theme.CYAN) + paint(
             "  MASK SECRETS BEFORE THEY LEAVE THIS MACHINE", theme.MUTED
@@ -425,7 +425,7 @@ class Console:
         bottom = f"╰{'─' * (left - 2)}╯ ╰{'─' * (right - 2)}╯"
         body.append(paint(bottom, theme.SLATE))
         state = "Off" if self.animate else "On"
-        hints = f"[↑↓/jk] Move  [Enter] Run  [1-6] Quick  [a] Anim {state}  [q/Esc] Quit"
+        hints = f"[↑↓/jk] Move  [Enter] Run  [1-6] Quick  [a] Anim {state}  [q] Quit"
         return [
             *header,
             self.theme.scanner(cols, 2 * tick),
@@ -996,7 +996,7 @@ class Console:
             last = now
             state = "Play" if paused else "Pause"
             hints = f"[Tab] Detectors  [Space] {state}  [+/-] Speed {speed:g}x  [q] Back"
-            return self._page(title, self._portrait(int(phase)), hints)
+            return self._portrait(title, int(phase), hints)
 
         while True:
             if matrix:
@@ -1014,21 +1014,29 @@ class Console:
             elif key == "-":
                 speed = max(0.25, speed / 2)
 
-    def _portrait(self, frame: int) -> list[str]:
-        preset, step = mascot.largest(mascot.PRESETS, self.cols - 4, self.rows - 7), self.tick
+    def _portrait(self, title: str, frame: int, hints: str) -> list[str]:
+        """The largest Kuro there is room for. The border goes before the cat gets smaller."""
+        preset, step = mascot.largest(mascot.PRESETS, self.cols, self.rows - 2), self.tick
         if not preset:
-            return ["Enlarge the window to see Kuro."]
+            return self._page(title, ["Enlarge the window to see Kuro."], hints)
+        cat = preset.frame(frame, self.theme.color)
+        if preset.rows + 7 > self.rows or preset.cols + 4 > self.cols:
+            margin = " " * ((self.cols - preset.cols) // 2)
+            head = self._cornered(self.theme.wave(f"KURO-VEIL :: {title}", step))
+            blank = [""] * (self.rows - 2 - preset.rows)
+            return [head, *(margin + line for line in cat), *blank, self._status(hints)]
         cells = preset.cols + 4
         margin = " " * ((self.cols - cells) // 2)
         edge = [self.theme.wave("│", step - 2 * row) for row in range(preset.rows)]
-        return [
+        body = [
             margin + self.theme.wave(f"╭{'─' * (cells - 2)}╮", step),
             *(
                 f"{margin}{side} {theme.fit(line, preset.cols)} {side}"
-                for side, line in zip(edge, preset.frame(frame, self.theme.color), strict=True)
+                for side, line in zip(edge, cat, strict=True)
             ),
             margin + self.theme.wave(f"╰{'─' * (cells - 2)}╯", step - 2 * preset.rows),
         ]
+        return self._page(title, body, hints)
 
     def _matrix(self) -> list[str]:
         config = self.config or Config()

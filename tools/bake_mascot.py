@@ -1,4 +1,4 @@
-"""Turn an animated GIF or a horizontal PNG sprite sheet into ASCII art for the terminal.
+"""Turn an animated GIF or a horizontal PNG sprite sheet into half-block pixel art for the terminal.
 
     python tools/bake_mascot.py path/to/mascot.gif
     python tools/bake_mascot.py path/to/mascot.gif --export-gif --export-ico
@@ -9,28 +9,28 @@ Needs Pillow and numpy (pip install "kuro-veil[tools]"). The installed package n
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import string
 import sys
+import textwrap
+import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "src/kuro_veil/mascot_frames.py"
-GIF = ROOT / "docs/assets/kuro-veil-ascii.gif"
+GIF = ROOT / "docs/assets/kuro-veil-mascot.gif"
 ICON = ROOT / "installer/assets/kuro_veil.ico"
 
-RAMP = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$"
-EDGES = "|/-\\"
-GLYPHS = np.array(list(RAMP + EDGES))
-INKS = string.ascii_letters
+CLEAR = "."
+INKS = string.ascii_letters + string.digits
 LUMA = np.array([0.299, 0.587, 0.114])
-CHAR_ASPECT = 0.5
 
 ACCENTS = np.array(
     [
@@ -43,58 +43,52 @@ ACCENTS = np.array(
     ]
 )
 CANVAS = (0x0D, 0x11, 0x17)
-FONTS = (
-    "CascadiaMono.ttf",
-    "JetBrainsMono-Regular.ttf",
-    "consola.ttf",
-    "DejaVuSansMono.ttf",
-    "Menlo.ttc",
-)
-GIF_FPS = 20
-GIF_COLORS = 56
+DEFAULT_MS = 60
 LAPS = 12
+LIT = 0.36
 ICON_SIZES = (16, 32, 48, 256)
 
 Box = tuple[int, int, int, int]
 
 
 class Preset(NamedTuple):
+    """A size in characters. Each one holds two square pixels, one over the other."""
+
     name: str
     cols: int
     rows: int
 
 
 PRESETS = (
-    Preset("COMPACT", 24, 12),
-    Preset("HEADER", 34, 16),
-    Preset("STAGE", 48, 23),
-    Preset("SHOWCASE", 84, 40),
+    Preset("TINY", 20, 12),
+    Preset("COMPACT", 23, 14),
+    Preset("HEADER", 30, 18),
+    Preset("STAGE", 46, 28),
+    Preset("SHOWCASE", 53, 32),
 )
-POSTER = Preset("POSTER", 100, 54)
 
 
 @dataclass(frozen=True)
 class Look:
     black_threshold: int = 6
-    edge_threshold: float = 2.0
-    lift: float = 1.35
-    saturation: float = 1.2
-    gamma: float = 0.7
-    coverage: float = 0.45
-    accent_share: float = 0.25
-    hold_levels: int = 4
-    hold_color: int = 26
+    lift: float = 1.15
+    gamma: float = 0.75
+    sharpness: float = 1.6
+    saturation: float = 1.3
+    coverage: float = 0.42
+    accent_share: float = 0.3
+    hold: int = 14
 
 
-class Cells(NamedTuple):
-    """One animation as arrays of (frame, row, column): an index into GLYPHS, and an RGB color."""
+class Art(NamedTuple):
+    """One animation as arrays of (frame, y, x): which pixels are solid, and their RGB colors."""
 
-    glyphs: np.ndarray
+    solid: np.ndarray
     colors: np.ndarray
 
 
-def load_frames(path: Path) -> np.ndarray:
-    """Read every composed frame as RGBA. Pillow applies the disposal method of a GIF."""
+def load_frames(path: Path) -> tuple[np.ndarray, int]:
+    """Every composed frame as RGBA, and how long each lasts. Pillow applies the disposal method."""
     with Image.open(path) as image:
         count = getattr(image, "n_frames", 1)
         if count > 1:
@@ -102,12 +96,12 @@ def load_frames(path: Path) -> np.ndarray:
             for index in range(count):
                 image.seek(index)
                 frames.append(np.asarray(image.convert("RGBA")))
-            return np.stack(frames)
+            return np.stack(frames), int(image.info.get("duration") or DEFAULT_MS)
         sheet = np.asarray(image.convert("RGBA"))
     side = sheet.shape[0]
     if sheet.shape[1] % side:
         raise ValueError("a sprite sheet must be one row of square frames")
-    return np.stack(np.split(sheet, sheet.shape[1] // side, axis=1))
+    return np.stack(np.split(sheet, sheet.shape[1] // side, axis=1)), DEFAULT_MS
 
 
 def native(frames: np.ndarray) -> np.ndarray:
@@ -169,14 +163,6 @@ def content_box(mask: np.ndarray) -> Box:
     return int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1
 
 
-def retime(frames: np.ndarray, count: int) -> np.ndarray:
-    """Blend neighbors into a new frame count. The last frame leads into the first."""
-    position = np.arange(count) * len(frames) / count
-    index = position.astype(int)
-    share = (position - index).reshape(-1, *[1] * (frames.ndim - 1))
-    return frames[index % len(frames)] * (1 - share) + frames[(index + 1) % len(frames)] * share
-
-
 def coverage(cells: int, size: int, start: float, step: float) -> np.ndarray:
     """How much of every pixel falls in every cell, so a product with it is an area average."""
     edges, pixels = start + np.arange(cells + 1) * step, np.arange(size)
@@ -197,84 +183,81 @@ def lift_colors(colors: np.ndarray, lift: float, saturation: float) -> np.ndarra
     return np.clip(vivid * raised / np.maximum(value, 1e-6), 0, 255)
 
 
-def sobel(field: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Magnitude of the gradient, and its angle on the screen in [0, 180)."""
-    p = np.pad(field, [(0, 0)] * (field.ndim - 2) + [(1, 1), (1, 1)])
-    left = p[..., :-2, :-2] + 2 * p[..., 1:-1, :-2] + p[..., 2:, :-2]
-    right = p[..., :-2, 2:] + 2 * p[..., 1:-1, 2:] + p[..., 2:, 2:]
-    top = p[..., :-2, :-2] + 2 * p[..., :-2, 1:-1] + p[..., :-2, 2:]
-    bottom = p[..., 2:, :-2] + 2 * p[..., 2:, 1:-1] + p[..., 2:, 2:]
-    gx, gy = right - left, bottom - top
-    # A cell is taller than wide, so a step down covers more of the screen than a step right.
-    return np.hypot(gx, gy), np.degrees(np.arctan2(gy * CHAR_ASPECT, gx)) % 180
+def saturate(colors: np.ndarray, amount: float) -> np.ndarray:
+    gray = 255 * luma(colors)[..., None]
+    return np.clip(gray + (colors - gray) * amount, 0, 255)
 
 
-def edge_glyphs(angle: np.ndarray) -> np.ndarray:
-    """The stroke that runs along the edge, at a right angle to the gradient."""
-    return len(RAMP) + ((angle + 22.5) // 45).astype(int) % 4
+def lanczos(
+    planes: np.ndarray, cols: int, rows: int, x: float, y: float, step: float
+) -> np.ndarray:
+    """Resample the window of cols x rows steps that starts at x, y. It may leave the picture."""
+    spare = 1 + int(
+        max(0, -x, -y, x + cols * step - planes.shape[2], y + rows * step - planes.shape[1])
+    )
+    window = (x + spare, y + spare, x + spare + cols * step, y + spare + rows * step)
+    padded = np.pad(planes, ((0, 0), (spare, spare), (spare, spare))).astype(np.float32)
+    size, best = (cols, rows), Image.Resampling.LANCZOS
+    return np.stack([np.asarray(Image.fromarray(p).resize(size, best, window)) for p in padded])
 
 
 def render(
     frames: np.ndarray, mask: np.ndarray, accents: np.ndarray, preset: Preset, look: Look
-) -> Cells:
+) -> Art:
+    """Fit the cat, with nothing around it, in a grid of square pixels."""
     left, top, right, bottom = content_box(mask)
-    tall = max((bottom - top) / preset.rows, (right - left) / preset.cols / CHAR_ASPECT)
-    wide = tall * CHAR_ASPECT
-    x = (left + right - preset.cols * wide) / 2
-    down = coverage(preset.rows, frames.shape[1], bottom - preset.rows * tall, tall)
-    across = coverage(preset.cols, frames.shape[2], x, wide).T
+    high, wide = 2 * preset.rows, preset.cols
+    step = max((bottom - top) / high, (right - left) / wide)
+    # He stands on the last row. What is spare goes above, and half to each side.
+    x, y = (left + right - wide * step) / 2, bottom - high * step
+    down = coverage(high, frames.shape[1], y, step)
+    across = coverage(wide, frames.shape[2], x, step).T
 
     def area(values: np.ndarray) -> np.ndarray:
         return down @ values @ across
 
     rgb = frames[..., :3].astype(float)
     light = luma(rgb)
-    solid = area(mask.astype(float))
-    safe = np.maximum(solid, 1e-6)
-    weight = mask * (0.05 + light)
-    average = [area(rgb[..., c] * weight) for c in range(3)]
-    colors = np.stack(average, -1) / np.maximum(area(weight), 1e-6)[..., None]
-    colors = lift_colors(colors, look.lift, look.saturation)
-    # A cubic mean keeps the thin bright rim that a plain average would wash out.
-    tone = np.clip(np.cbrt(area(mask * light**3) / safe), 0, 1)
+    share = area(mask.astype(float))
+    safe = np.maximum(share, 1e-6)
+    # Bright pixels weigh more, so the thin rim keeps its hue beside the dark fur.
+    weight = mask * (0.1 + light)
+    colors = np.stack([area(rgb[..., c] * weight) for c in range(3)], -1)
+    colors = saturate(colors / np.maximum(area(weight), 1e-6)[..., None], look.saturation)
 
-    magnitude, angle = sobel(tone * solid + 0.5 * solid)
-    levels = 1 + np.rint(tone**look.gamma * (len(RAMP) - 2)).astype(int)
+    # Lanczos sharpens the brightness alone. On each channel it would leave halos of other hues.
+    sharp = lanczos(mask * light, wide, high, x, y, step)
+    flat = area(mask * light)
+    tone = np.clip((flat + look.sharpness * (sharp - flat)) / safe, 0, 1)
+    want = np.clip(look.lift * tone**look.gamma, 0, 1)
+    drawn = colors / np.maximum(luma(colors), 1e-3)[..., None] * want[..., None]
+    drawn = np.clip(drawn, 0, 255)
+    # A hue that cannot get that bright goes on towards white.
+    drawn = np.clip(drawn + 0.6 * 255 * (want - luma(drawn))[..., None], 0, 255)
 
-    share = area(accents)
+    part = area(accents.astype(float))
     shade = np.stack([area(rgb[..., c] * accents) for c in range(3)], -1)
-    shade /= np.maximum(share, 1e-6)[..., None]
-    vivid = share >= look.accent_share
-    nearest = ((shade[..., None, :] - ACCENTS) ** 2).sum(-1).argmin(-1)
-    colors = np.where(vivid[..., None], ACCENTS[nearest], colors)
-    levels = np.where(vivid, np.maximum(levels, RAMP.index("#")), levels)
-
-    edges = (magnitude > look.edge_threshold) & ~vivid
-    glyphs = np.where(edges, edge_glyphs(angle), levels)
-    empty = solid < look.coverage
-    return steady(Cells(np.where(empty, 0, glyphs), np.where(empty[..., None], 0, colors)), look)
+    shade = saturate(shade / np.maximum(part, 1e-6)[..., None], look.saturation)
+    drawn = np.where((part >= look.accent_share)[..., None], shade, drawn)
+    solid = share >= look.coverage
+    return steady(Art(solid, np.where(solid[..., None], drawn, 0)), look.hold)
 
 
-def steady(cells: Cells, look: Look) -> Cells:
-    """Keep a cell as it was until it changes enough to matter, or the shading would shimmer."""
-    glyphs, colors = cells.glyphs.copy(), np.rint(cells.colors).astype(int)
-    shaded = (cells.glyphs > 0) & (cells.glyphs < len(RAMP))
+def steady(art: Art, hold: int) -> Art:
+    """Keep a pixel as it was until it changes enough to matter, or the shading would shimmer."""
+    colors = np.rint(art.colors).astype(int)
+    fresh, settled = colors.copy(), None
     # Each lap starts from the end of the one before. The loop closes once a lap changes nothing.
-    settled = None
-    for index in (i for _ in range(LAPS) for i in range(len(glyphs))):
+    for index in (i for _ in range(LAPS) for i in range(len(colors))):
         if index == 0:
-            state = glyphs.tobytes() + colors.tobytes()
+            state = colors.tobytes()
             if state == settled:
                 break
             settled = state
-        near = shaded[index] & (glyphs[index - 1] > 0) & (glyphs[index - 1] < len(RAMP))
-        near &= abs(cells.glyphs[index] - glyphs[index - 1]) < look.hold_levels
-        glyphs[index] = np.where(near, glyphs[index - 1], cells.glyphs[index])
-        alike = abs(cells.colors[index] - colors[index - 1]).max(-1) < look.hold_color
-        alike &= (glyphs[index] > 0) & (glyphs[index - 1] > 0)
-        fresh = np.rint(cells.colors[index]).astype(int)
-        colors[index] = np.where(alike[..., None], colors[index - 1], fresh)
-    return Cells(glyphs, colors)
+        alike = abs(fresh[index] - colors[index - 1]).max(-1) < hold
+        alike &= art.solid[index] & art.solid[index - 1]
+        colors[index] = np.where(alike[..., None], colors[index - 1], fresh[index])
+    return Art(art.solid, colors)
 
 
 def quantize(colors: np.ndarray, count: int, exact: np.ndarray) -> np.ndarray:
@@ -293,106 +276,55 @@ def nearest_ink(colors: np.ndarray, palette: np.ndarray) -> np.ndarray:
     return distance.argmin(-1)[places].reshape(packed.shape)
 
 
-def encode_row(glyphs: np.ndarray, inks: np.ndarray) -> tuple[str, str]:
-    """The text of a row, and its colors as runs: "3a2b" is three cells of a, then two of b."""
-    text = "".join(GLYPHS[glyphs]).rstrip()
-    solid = np.flatnonzero(glyphs)
-    if not len(solid):
-        return "", ""
-    # A blank shows no color, so it extends the run it is in.
-    runs = [(int(inks[solid[0]]), 0)]
-    for index in solid[1:]:
-        if inks[index] != runs[-1][0]:
-            runs.append((int(inks[index]), int(index)))
-    ends = [start for _, start in runs[1:]] + [len(text)]
-    return text, "".join(
-        f"{end - start}{INKS[ink]}" for (ink, start), end in zip(runs, ends, strict=True)
-    )
+def pack(inks: np.ndarray) -> str:
+    """Frames of ink letters as text: each XORed with the one before, then deflated."""
+    flat = inks.reshape(len(inks), -1)
+    changes = np.vstack([flat[:1], flat[1:] ^ flat[:-1]])
+    return base64.b85encode(zlib.compress(changes.tobytes(), 9)).decode("ascii")
 
 
-def to_module(baked: dict[Preset, Cells], fps: int) -> str:
-    used = np.concatenate([cells.colors[cells.glyphs > 0] for cells in baked.values()])
-    palette = quantize(used, len(INKS), ACCENTS)
+def to_module(baked: dict[Preset, Art], palette: np.ndarray, fps: float) -> str:
+    letters = np.frombuffer(INKS.encode("ascii"), np.uint8)
     table = {INKS[i]: ";".join(map(str, color)) for i, color in enumerate(palette.tolist())}
+    lit = "".join(i for i, tone in zip(INKS, luma(palette), strict=False) if tone >= LIT)
     parts = [
         '"""Generated by tools/bake_mascot.py. Do not edit."""\n',
-        f"FPS = {fps}",
-        f"INKS = {json.dumps(table)}",
+        f"FPS = {fps:g}",
+        f"LIT = {json.dumps(lit)}",
+        "INKS = {",
+        *(f"    {json.dumps(ink)}: {json.dumps(color)}," for ink, color in table.items()),
+        "}",
     ]
-    for preset, cells in baked.items():
-        inks = nearest_ink(cells.colors, palette)
-        # Many rows repeat between frames, so each unique row is stored once.
-        index: dict[tuple[str, str], int] = {}
-        order = [
-            tuple(index.setdefault(encode_row(*row), len(index)) for row in zip(*pair, strict=True))
-            for pair in zip(cells.glyphs, inks, strict=True)
-        ]
+    for preset, art in baked.items():
+        inks = np.where(art.solid, letters[nearest_ink(art.colors, palette)], ord(CLEAR))
         parts += [
             f"{preset.name} = (",
             f"    {preset.cols},",
             f"    {preset.rows},",
-            "    (",
-            *(f"        ({json.dumps(text)}, {json.dumps(runs)})," for text, runs in index),
-            "    ),",
-            "    (",
-            *(f"        {row}," for row in order),
-            "    ),",
+            f"    {len(inks)},",
+            *(f"    {json.dumps(line)}" for line in textwrap.wrap(pack(inks.astype(np.uint8)), 92)),
             ")",
         ]
     return "\n".join(parts) + "\n"
 
 
-def find_font(size: int) -> ImageFont.FreeTypeFont:
-    for name in FONTS:
-        try:
-            return ImageFont.truetype(name, size)
-        except OSError:
-            continue
-    raise ValueError(f"none of these fonts is installed: {', '.join(FONTS)}")
-
-
-def glyph_atlas(width: int) -> np.ndarray:
-    """The ink of every glyph as a (glyph, height, width) mask from 0 to 1."""
-    height = round(width / CHAR_ASPECT)
-    size = 6
-    while find_font(size + 1).getlength("M") <= width:
-        size += 1
-    font, tiles = find_font(size), []
-    for glyph in GLYPHS:
-        tile = Image.new("L", (width, height))
-        ImageDraw.Draw(tile).text((width / 2, height * 0.76), glyph, 255, font, anchor="ms")
-        tiles.append(np.asarray(tile) / 255)
-    return np.stack(tiles) ** 0.8
-
-
-def export_gif(cells: Cells, path: Path, width: int = 8) -> None:
-    """Draw the characters over the dark background of GitHub, as a seamless loop."""
-    palette = quantize(cells.colors[cells.glyphs > 0], 24, ACCENTS)
-    colors, atlas = palette[nearest_ink(cells.colors, palette)], glyph_atlas(width)
-    canvas, images = np.array(CANVAS), []
-    for glyphs, inks in zip(cells.glyphs, colors, strict=True):
-        ink = atlas[glyphs][..., None]
-        tiles = canvas + ink * (inks[:, :, None, None] - canvas)
-        rows, cols, high, wide, _ = tiles.shape
-        images.append(np.rint(tiles.transpose(0, 2, 1, 3, 4)).reshape(rows * high, cols * wide, 3))
-    drawn = np.concatenate([image[(image != canvas).any(-1)] for image in images[::8]])
-    shades = quantize(drawn, GIF_COLORS, np.vstack([CANVAS, ACCENTS]))
-    # A shade next to the background would show up as a stain on it.
-    shades = np.vstack([canvas, shades[abs(shades - canvas).max(-1) > 6]])
-    frames = [Image.fromarray(nearest_ink(image, shades).astype(np.uint8), "P") for image in images]
+def export_gif(art: Art, palette: np.ndarray, path: Path, duration: int, scale: int = 8) -> None:
+    """Every pixel as a square over the dark background of GitHub, as a seamless loop."""
+    shades = np.vstack([CANVAS, palette])
+    inks = np.where(art.solid, 1 + nearest_ink(art.colors, palette), 0).astype(np.uint8)
+    inks = np.pad(inks, ((0, 0), (1, 1), (1, 1))).repeat(scale, 1).repeat(scale, 2)
+    frames = [Image.fromarray(ink, "P") for ink in inks]
     for frame in frames:
         frame.putpalette(shades.astype(np.uint8).tobytes())
     path.parent.mkdir(parents=True, exist_ok=True)
     frames[0].save(
-        path, save_all=True, append_images=frames[1:], duration=1000 // GIF_FPS, loop=0, disposal=1
+        path, save_all=True, append_images=frames[1:], duration=duration, loop=0, disposal=1
     )
 
 
-def export_icon(
-    frame: np.ndarray, mask: np.ndarray, accents: np.ndarray, look: Look, path: Path
-) -> None:
+def export_icon(frame: np.ndarray, mask: np.ndarray, accents: np.ndarray, path: Path) -> None:
     """The whole cat where there is room, and only the face at the sizes of a title bar."""
-    lifted = lift_colors(frame[..., :3].astype(float), look.lift, look.saturation)
+    lifted = lift_colors(frame[..., :3].astype(float), 1.35, 1.2)
     _, top, _, bottom = content_box(mask[None])
     part = np.zeros_like(mask)
     part[top : top + round((bottom - top) * 0.42)] = True
@@ -412,49 +344,34 @@ def export_icon(
     images[-1].save(path, sizes=[image.size for image in images], append_images=images[:-1])
 
 
-def _positive(value: str) -> int:
-    number = int(value)
-    if number < 1:
-        raise ValueError
-    return number
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     look = Look()
-    parser = argparse.ArgumentParser(description="Bake a GIF or PNG sprite sheet into ASCII art.")
+    parser = argparse.ArgumentParser(description="Bake a GIF or PNG sprite sheet into pixel art.")
     parser.add_argument("source", type=Path)
     parser.add_argument("-o", "--output", type=Path, default=MODULE)
-    parser.add_argument("--fps", type=_positive, default=24)
-    parser.add_argument("--source-fps", type=float, default=1000 / 60, help="speed of the source")
-    parser.add_argument("--lift", type=float, default=look.lift)
-    parser.add_argument("--saturation", type=float, default=look.saturation)
-    parser.add_argument("--edge-threshold", type=float, default=look.edge_threshold)
+    for name in ("lift", "gamma", "sharpness", "saturation"):
+        parser.add_argument(f"--{name}", type=float, default=getattr(look, name))
     parser.add_argument("--black-threshold", type=int, default=look.black_threshold)
     parser.add_argument("--export-gif", type=Path, nargs="?", const=GIF, metavar="FILE")
     parser.add_argument("--export-ico", type=Path, nargs="?", const=ICON, metavar="FILE")
     args = parser.parse_args(argv)
-    look = Look(args.black_threshold, args.edge_threshold, args.lift, args.saturation)
+    look = Look(args.black_threshold, args.lift, args.gamma, args.sharpness, args.saturation)
 
-    source = native(load_frames(args.source))
+    frames, duration = load_frames(args.source)
+    source = native(frames)
     mask = body_mask(source, look.black_threshold)
     accents = accent_mask(source, mask)
-
-    def baked(preset: Preset, fps: int) -> Cells:
-        count = max(1, round(len(source) / args.source_fps * fps))
-        solid = retime(mask.astype(float), count)
-        # Blending the colors by their mask keeps the backdrop from darkening a moving outline.
-        colors = retime(source[..., :3] * mask[..., None].astype(float), count)
-        colors /= np.maximum(solid, 1e-6)[..., None]
-        return render(colors, solid, retime(accents.astype(float), count), preset, look)
-
-    module = to_module({preset: baked(preset, args.fps) for preset in PRESETS}, args.fps)
+    baked = {preset: render(source, mask, accents, preset, look) for preset in PRESETS}
+    used = np.concatenate([art.colors[art.solid] for art in baked.values()])
+    palette = quantize(used, len(INKS), ACCENTS)
+    module = to_module(baked, palette, round(1000 / duration, 2))
     args.output.write_text(module, encoding="utf-8", newline="\n")
     sys.stderr.write(f"wrote {args.output}\n")
     if args.export_gif:
-        export_gif(baked(POSTER, GIF_FPS), args.export_gif)
+        export_gif(baked[PRESETS[-1]], palette, args.export_gif, duration)
         sys.stderr.write(f"wrote {args.export_gif}\n")
     if args.export_ico:
-        export_icon(source[0], mask[0], accents[0], look, args.export_ico)
+        export_icon(source[0], mask[0], accents[0], args.export_ico)
         sys.stderr.write(f"wrote {args.export_ico}\n")
     return 0
 

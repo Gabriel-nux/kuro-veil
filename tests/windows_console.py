@@ -124,7 +124,7 @@ def drive(report, keys, stdin):
     interrupt(app, 130)
     report["interrupted"] = state(stdin)
     app = start(keys, "mascot")
-    wait("|")
+    wait("\u2580")
     report["mascot"] = state(stdin)
     interrupt(app, 0)
     report["mascot after"] = state(stdin)

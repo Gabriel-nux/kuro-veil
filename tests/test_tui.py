@@ -90,7 +90,8 @@ def test_every_detector_is_described():
 
 
 @pytest.mark.parametrize(
-    "size", [(84, 24), (200, 60), (83, 40), (120, 20), (40, 12), (9, 3), (1, 1)]
+    "size",
+    [(80, 24), (80, 26), (120, 30), (200, 60), (79, 40), (120, 20), (40, 12), (9, 3), (1, 1)],
 )
 @pytest.mark.parametrize("color", [True, False])
 def test_every_screen_fits_the_terminal(size, color):
@@ -98,7 +99,10 @@ def test_every_screen_fits_the_terminal(size, color):
     console = session.console
     console.log("CLIP", "2 API_KEY, 1 CPF")
     for session.now in (0.0, 1.3, 7.7):
-        for lines in (console.home(), console._page("T", console._portrait(3), "[q] Back")):
+        for lines in (
+            console.home(),
+            console._portrait("T", 3, "[q] Back"),
+        ):
             console.draw(lines)
             assert len(console._shown) <= size[1]
             assert max(map(theme.width, console._shown)) <= max(1, size[0] - 1)
@@ -114,24 +118,53 @@ def test_full_and_compact_layouts():
     assert "ZERO EGRESS (AST-VERIFIED)" in full.screen()
     assert shown[-1].startswith("[↑↓/jk] Move") and "AIR-GAPPED" in shown[-1]
     assert {len(line) for line in shown[13:22]} == {83}
-    compact = Session(cols=83, lines=24)
+    compact = Session(cols=79, lines=24)
     compact.console.draw(compact.console.home())
     assert "╭" not in compact.screen() and "[06]" in compact.screen()
 
 
-def test_wide_windows_get_the_larger_cat():
-    for size, preset in (
-        ((96, 28), mascot.HEADER),
-        ((95, 28), mascot.COMPACT),
-        ((96, 27), mascot.COMPACT),
-    ):
-        session = Session(cols=size[0], lines=size[1])
-        session.console.draw(session.console.home())
-        shown = session.screen().split("\n")
-        assert len(shown) == size[1]
-        assert "\u25cf" in shown[preset.rows]
-        for row, line in enumerate(preset.frame(0, color=False)):
-            assert shown[row].startswith(line)
+@pytest.mark.parametrize(
+    ("size", "preset"),
+    [
+        ((80, 24), mascot.TINY),
+        ((80, 26), mascot.COMPACT),
+        ((80, 40), mascot.COMPACT),
+        ((87, 30), mascot.HEADER),
+        ((120, 28), mascot.COMPACT),
+        ((120, 29), mascot.HEADER),
+    ],
+)
+def test_the_home_screen_gets_the_largest_cat_that_fits(size, preset):
+    session = Session(cols=size[0], lines=size[1])
+    session.console.draw(session.console.home())
+    shown = session.screen().split("\n")
+    assert len(shown) == size[1] or size[1] > 35
+    assert "\u25cf" in shown[preset.rows]
+    for row, line in enumerate(preset.frame(0, color=True)):
+        assert shown[row].startswith(theme.strip_ansi(line))
+    assert all(module.title in session.screen() for module in tui.MODULES)
+    # Nothing on the screen is cut, down to the smallest full layout.
+    assert all(line in session.screen() for line in tui.MODULES[0].summary)
+
+
+@pytest.mark.parametrize(
+    ("size", "preset", "framed"),
+    [
+        ((120, 30), mascot.STAGE, False),
+        ((120, 34), mascot.SHOWCASE, False),
+        ((120, 39), mascot.SHOWCASE, True),
+        ((80, 26), mascot.HEADER, True),
+    ],
+)
+def test_the_gallery_gives_the_cat_the_whole_window(size, preset, framed):
+    session = Session(cols=size[0], lines=size[1])
+    page = [theme.strip_ansi(line) for line in session.console._portrait("T", 0, "[q] Back")]
+    cat = [theme.strip_ansi(line).rstrip() for line in preset.frame(0, color=True)]
+    top = 4 if framed else 1
+    assert len(page) == size[1] and page[-1].startswith("[q] Back")
+    for row, line in enumerate(cat):
+        assert line in page[top + row]
+    assert ("╭" in page[top - 1]) == framed
 
 
 def test_every_character_exists_in_consolas():
@@ -144,7 +177,7 @@ def test_every_character_exists_in_consolas():
         console.home,
         console._compact,
         lambda: console._page("T", console._matrix(), "[q]"),
-        lambda: console._page("T", console._portrait(5), "[q]"),
+        lambda: console._portrait("T", 5, "[q]"),
     ]
     for step in range(60):
         session.now = step * tui.TICK
@@ -244,9 +277,9 @@ def test_still_screen_is_not_written_again():
 
 
 def test_animations_move_every_part_of_the_home_screen():
-    session = Session(cols=84, lines=24, animate=True)
+    session = Session(cols=80, lines=24, animate=True)
     first = session.console.home()
-    session.now = 0.4
+    session.now = 0.25
     second = session.console.home()
     changed = {row for row in range(24) if first[row] != second[row]}
     assert {1, 2, 3, 12, 14, 22, 23} <= changed
@@ -535,7 +568,7 @@ def test_gallery_runs_at_full_speed():
     drawn = []
     session.console.keys.poll = lambda: "q" if session.now >= 1 else None
     session.console.key(lambda: drawn.append(session.now) or [], frame=1 / mascot.art.FPS)
-    assert 23 <= len(drawn) <= 26
+    assert 16 <= len(drawn) <= 18
 
 
 def test_gallery_controls():

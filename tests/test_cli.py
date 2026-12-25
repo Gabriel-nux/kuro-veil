@@ -412,8 +412,11 @@ def test_mascot_without_a_terminal_prints_one_plain_frame():
     assert (done.returncode, done.stdout) == (0, b"")
     assert len(done.stderr.splitlines()) == mascot.COMPACT.rows
     assert b"\x1b" not in done.stderr
-    for encoding in ("ascii", "cp850", "cp1252"):
-        assert run("mascot", PYTHONIOENCODING=encoding).stderr == done.stderr
+    drawn = run("mascot", PYTHONIOENCODING="utf-8").stderr.decode()
+    assert run("mascot", PYTHONIOENCODING="cp850").stderr.decode("cp850") == drawn
+    plain = drawn.translate(str.maketrans("\u2580\u2584\u2588", "'.:"))
+    for encoding in ("ascii", "cp1252"):
+        assert run("mascot", PYTHONIOENCODING=encoding).stderr.decode("ascii") == plain
     assert run("mascot", "-q").stderr == b""
 
 

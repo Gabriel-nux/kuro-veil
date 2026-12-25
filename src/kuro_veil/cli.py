@@ -609,7 +609,9 @@ def _console_ready() -> bool:
     if not keyboard.is_terminal(sys.stdin) or sys.stdout is None:
         return False
     with mascot.utf8_terminal(sys.stdout):
-        return mascot.supports_escapes(sys.stdout) and mascot.supports_blocks(sys.stdout)
+        return mascot.supports_escapes(sys.stdout) and mascot.supports_blocks(
+            sys.stdout, mascot.SCREEN
+        )
 
 
 def _run_console(arguments: Sequence[str]) -> int:
